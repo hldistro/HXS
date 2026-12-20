@@ -24,6 +24,8 @@
 #include <stdbool.h>
 
 #include "dix/screenint_priv.h"
+#include "dix/window_priv.h"
+#include "include/xscale_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 #include "Xext/present/present_priv.h"
 
@@ -115,32 +117,83 @@ present_check_flip(RRCrtcPtr            crtc,
 
     /* Make sure the window hasn't been redirected with Composite */
     window_pixmap = screen->GetWindowPixmap(window);
+    Bool xscale_redirect_flip = FALSE;
     if (window_pixmap != screen->GetScreenPixmap(screen) &&
         window_pixmap != screen_priv->flip_pixmap &&
-        window_pixmap != present_flip_pending_pixmap(screen))
-        return FALSE;
-
-    /* Check for full-screen window */
-    if (!RegionEqual(&window->clipList, &root->winSize)) {
-        return FALSE;
+        window_pixmap != present_flip_pending_pixmap(screen)) {
+        if (!XScaleBypassRootComposite(screen) ||
+            XScaleHasExternalCompositor(screen) ||
+            window->redirectDraw != RedirectDrawAutomatic ||
+            !XScaleIsTopLevelWindow(window) ||
+            wBoundingShape(window))
+            return FALSE;
+        xscale_redirect_flip = TRUE;
     }
 
-    /* Source pixmap must align with window exactly */
-    if (x_off || y_off) {
-        return FALSE;
-    }
+    if (xscale_redirect_flip) {
+        BoxRec cbox;
+        int lx = 0, ly = 0, lw = 0, lh = 0;
+        int phys_w = 0, phys_h = 0;
+        CARD16 wnum = 1, wden = 1, cnum = 1, cden = 1;
 
-    /* Make sure the area marked as valid fills the screen */
-    if (valid && !RegionEqual(valid, &root->winSize)) {
-        return FALSE;
-    }
+        XScaleGetCrtcLogicalRect(crtc, &cbox);
+        XScaleGetWindowLogicalRect(window, &lx, &ly, &lw, &lh);
+        XScaleGetWindowScale(window, &wnum, &wden);
+        XScaleGetCrtcScale(crtc, &cnum, &cden);
+        RRCrtcGetPhysicalScanoutSize(crtc, &phys_w, &phys_h);
 
-    /* Does the window match the pixmap exactly? */
-    if (window->drawable.x != 0 || window->drawable.y != 0 ||
-        window->drawable.x != pixmap->screen_x || window->drawable.y != pixmap->screen_y ||
-        window->drawable.width != pixmap->drawable.width ||
-        window->drawable.height != pixmap->drawable.height) {
-        return FALSE;
+        if ((uint32_t) wnum * cden != (uint32_t) cnum * wden)
+            return FALSE;
+        if (lx != cbox.x1 || ly != cbox.y1 ||
+            lw != (cbox.x2 - cbox.x1) || lh != (cbox.y2 - cbox.y1))
+            return FALSE;
+        if (pixmap->drawable.width != phys_w || pixmap->drawable.height != phys_h)
+            return FALSE;
+
+        /* Ensure no sibling window above overlaps this CRTC */
+        for (WindowPtr pSib = root->firstChild; pSib && pSib != window; pSib = pSib->nextSib) {
+            int sx = 0, sy = 0, sw = 0, sh = 0;
+            if (!pSib->viewable || pSib->drawable.class == InputOnly)
+                continue;
+            XScaleGetWindowLogicalRect(pSib, &sx, &sy, &sw, &sh);
+            if (sx < cbox.x2 && (sx + sw) > cbox.x1 &&
+                sy < cbox.y2 && (sy + sh) > cbox.y1)
+                return FALSE;
+        }
+
+        if (x_off || y_off)
+            return FALSE;
+        if (valid && !RegionEqual(valid, &window->winSize))
+            return FALSE;
+        if (window->drawable.x != crtc->x || window->drawable.y != crtc->y ||
+            window->drawable.x != pixmap->screen_x ||
+            window->drawable.y != pixmap->screen_y ||
+            window->drawable.width != pixmap->drawable.width ||
+            window->drawable.height != pixmap->drawable.height)
+            return FALSE;
+    } else {
+        /* Check for full-screen window */
+        if (!RegionEqual(&window->clipList, &root->winSize)) {
+            return FALSE;
+        }
+
+        /* Source pixmap must align with window exactly */
+        if (x_off || y_off) {
+            return FALSE;
+        }
+
+        /* Make sure the area marked as valid fills the screen */
+        if (valid && !RegionEqual(valid, &root->winSize)) {
+            return FALSE;
+        }
+
+        /* Does the window match the pixmap exactly? */
+        if (window->drawable.x != 0 || window->drawable.y != 0 ||
+            window->drawable.x != pixmap->screen_x || window->drawable.y != pixmap->screen_y ||
+            window->drawable.width != pixmap->drawable.width ||
+            window->drawable.height != pixmap->drawable.height) {
+            return FALSE;
+        }
     }
 
     if (tmp_reason == PRESENT_FLIP_REASON_BUFFER_FORMAT) {
@@ -343,7 +396,9 @@ present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc)
                                             screen_priv->flip_pixmap,
                                             (*screen->GetScreenPixmap)(screen));
                 present_set_tree_pixmap(vblank->window, NULL, vblank->pixmap);
-                present_set_tree_pixmap(screen->root, NULL, vblank->pixmap);
+                if (!XScaleBypassRootComposite(screen) ||
+                    vblank->window->redirectDraw == RedirectDrawNone)
+                    present_set_tree_pixmap(screen->root, NULL, vblank->pixmap);
 
                 /* Report update region as damaged
                  */
@@ -525,9 +580,29 @@ present_restore_screen_pixmap(ScreenPtr screen)
     /* Switch back to using the screen pixmap now to avoid
      * 2D applications drawing to the wrong pixmap.
      */
-    if (flip_window)
-        present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
-    if (screen->root)
+    if (flip_window) {
+        if (XScaleBypassRootComposite(screen) &&
+            flip_window->redirectDraw != RedirectDrawNone) {
+            int bw = wBorderWidth(flip_window);
+            PixmapPtr new_px = (*screen->CreatePixmap)(screen,
+                                                       flip_window->drawable.width + (bw << 1),
+                                                       flip_window->drawable.height + (bw << 1),
+                                                       flip_window->drawable.depth,
+                                                       CREATE_PIXMAP_USAGE_BACKING_PIXMAP);
+            if (new_px) {
+                new_px->screen_x = flip_window->drawable.x - bw;
+                new_px->screen_y = flip_window->drawable.y - bw;
+                present_copy_region(&new_px->drawable, flip_pixmap, NULL, 0, 0);
+                present_set_tree_pixmap(flip_window, flip_pixmap, new_px);
+                dixDestroyPixmap(new_px, 0);
+            } else {
+                present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
+            }
+        } else {
+            present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
+        }
+    }
+    if (screen->root && (!flip_window || flip_window->redirectDraw == RedirectDrawNone))
         present_set_tree_pixmap(screen->root, NULL, screen_pixmap);
 }
 

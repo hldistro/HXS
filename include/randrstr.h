@@ -125,6 +125,10 @@ struct _rrCrtc {
 
     PixmapPtr scanout_pixmap;
     PixmapPtr scanout_pixmap_back;
+
+    CARD16 scale_num;
+    CARD16 scale_den;
+    int logical_w, logical_h;
 };
 
 struct _rrOutput {
@@ -670,6 +674,7 @@ Bool RROutputSetNonDesktop(RROutputPtr output, Bool non_desktop);
  */
 _X_EXPORT /* just for Nvidia legacy */
 void RRCrtcGetScanoutSize(RRCrtcPtr crtc, int *width, int *height);
+void RRCrtcGetPhysicalScanoutSize(RRCrtcPtr crtc, int *width, int *height);
 
 /*
  * Retrieve CRTCs current transform

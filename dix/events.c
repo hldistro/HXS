@@ -105,6 +105,7 @@ Equipment Corporation.
 
 #include <stdbool.h>
 #include <assert.h>
+#include <math.h>
 #include <X11/X.h>
 #include <X11/extensions/ge.h>
 #include <X11/extensions/XKBproto.h>
@@ -136,6 +137,7 @@ Equipment Corporation.
 #include "dix/window_priv.h"
 #include "include/extinit.h"
 #include "include/misc.h"
+#include "include/xscale_priv.h"
 #include "os/bug_priv.h"
 #include "os/client_priv.h"
 #include "os/fmt.h"
@@ -2608,8 +2610,13 @@ FixUpXI2DeviceEventFromWindow(SpritePtr pSprite, int evtype,
     }
 
     if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
-        event->event_x = event->root_x - double_to_fp1616(pWin->drawable.x);
-        event->event_y = event->root_y - double_to_fp1616(pWin->drawable.y);
+        double wx = 0.0, wy = 0.0;
+        XScaleRootToWindowCoords(pWin,
+                                 fp1616_to_double(event->root_x),
+                                 fp1616_to_double(event->root_y),
+                                 &wx, &wy);
+        event->event_x = double_to_fp1616(wx);
+        event->event_y = double_to_fp1616(wy);
         event->child = child;
     }
     else {
@@ -2632,8 +2639,13 @@ FixUpXI2PinchEventFromWindow(SpritePtr pSprite, xXIGesturePinchEvent *event,
     event->event = pWin->drawable.id;
 
     if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
-        event->event_x = event->root_x - double_to_fp1616(pWin->drawable.x);
-        event->event_y = event->root_y - double_to_fp1616(pWin->drawable.y);
+        double wx = 0.0, wy = 0.0;
+        XScaleRootToWindowCoords(pWin,
+                                 fp1616_to_double(event->root_x),
+                                 fp1616_to_double(event->root_y),
+                                 &wx, &wy);
+        event->event_x = double_to_fp1616(wx);
+        event->event_y = double_to_fp1616(wy);
         event->child = child;
     }
     else {
@@ -2651,8 +2663,13 @@ FixUpXI2SwipeEventFromWindow(SpritePtr pSprite, xXIGestureSwipeEvent *event,
     event->event = pWin->drawable.id;
 
     if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
-        event->event_x = event->root_x - double_to_fp1616(pWin->drawable.x);
-        event->event_y = event->root_y - double_to_fp1616(pWin->drawable.y);
+        double wx = 0.0, wy = 0.0;
+        XScaleRootToWindowCoords(pWin,
+                                 fp1616_to_double(event->root_x),
+                                 fp1616_to_double(event->root_y),
+                                 &wx, &wy);
+        event->event_x = double_to_fp1616(wx);
+        event->event_y = double_to_fp1616(wy);
         event->child = child;
     }
     else {
@@ -2719,10 +2736,15 @@ FixUpEventFromWindow(SpritePtr pSprite,
         XE_KBPTR.root = RootWindow(pSprite)->drawable.id;
         XE_KBPTR.event = pWin->drawable.id;
         if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
+            double wx = 0.0, wy = 0.0;
+            XScaleRootToWindowCoords(pWin,
+                                     (double) XE_KBPTR.rootX,
+                                     (double) XE_KBPTR.rootY,
+                                     &wx, &wy);
             XE_KBPTR.sameScreen = xTrue;
             XE_KBPTR.child = child;
-            XE_KBPTR.eventX = XE_KBPTR.rootX - pWin->drawable.x;
-            XE_KBPTR.eventY = XE_KBPTR.rootY - pWin->drawable.y;
+            XE_KBPTR.eventX = (INT16) llround(wx);
+            XE_KBPTR.eventY = (INT16) llround(wy);
         }
         else {
             XE_KBPTR.sameScreen = xFalse;
@@ -3665,36 +3687,48 @@ ProcWarpPointer(ClientPtr client)
     y = pSprite->hotPhys.y;
 
     if (stuff->srcWid != None) {
-        int winX, winY;
         XID winID = stuff->srcWid;
         WindowPtr source;
+        double wx = 0.0, wy = 0.0;
+        int sx, sy;
 
         rc = dixLookupWindow(&source, winID, client, DixGetAttrAccess);
         if (rc != Success)
             return rc;
 
-        winX = source->drawable.x;
-        winY = source->drawable.y;
+        XScaleRootToWindowCoords(source, (double) x, (double) y, &wx, &wy);
+        sx = (int) llround(wx);
+        sy = (int) llround(wy);
+        if (!source->parent)
+            XScaleScaleClientPoint(client, &sx, &sy);
         if (source->drawable.pScreen != pSprite->hotPhys.pScreen ||
-            x < winX + stuff->srcX ||
-            y < winY + stuff->srcY ||
+            sx < stuff->srcX ||
+            sy < stuff->srcY ||
             (stuff->srcWidth != 0 &&
-             winX + stuff->srcX + (int) stuff->srcWidth < x) ||
+             stuff->srcX + (int) stuff->srcWidth < sx) ||
             (stuff->srcHeight != 0 &&
-             winY + stuff->srcY + (int) stuff->srcHeight < y) ||
+             stuff->srcY + (int) stuff->srcHeight < sy) ||
             (source->parent && !PointInWindowIsVisible(source, x, y)))
             return Success;
     }
     if (dest) {
-        x = dest->drawable.x;
-        y = dest->drawable.y;
         newScreen = dest->drawable.pScreen;
+        if (!dest->parent) {
+            int dx = stuff->dstX, dy = stuff->dstY;
+            XScaleUnscaleClientPoint(client, &dx, &dy);
+            x = dest->drawable.x + dx;
+            y = dest->drawable.y + dy;
+        } else {
+            XScaleWindowToRootCoords(dest, stuff->dstX, stuff->dstY, &x, &y);
+        }
     }
-    else
+    else {
+        int dx = stuff->dstX, dy = stuff->dstY;
         newScreen = pSprite->hotPhys.pScreen;
-
-    x += stuff->dstX;
-    y += stuff->dstY;
+        XScaleUnscaleClientPoint(client, &dx, &dy);
+        x += dx;
+        y += dy;
+    }
 
     if (x < 0)
         x = 0;
@@ -5352,17 +5386,31 @@ ProcQueryPointer(ClientPtr client)
     if (mouse->valuator->motionHintWindow)
         MaybeStopHint(mouse, client);
 
+    int scaled_root_x = pSprite->hot.x;
+    int scaled_root_y = pSprite->hot.y;
+    XScaleScaleClientPoint(client, &scaled_root_x, &scaled_root_y);
+
     xQueryPointerReply reply = {
         .mask = event_get_corestate(mouse, keyboard),
         .root = (InputDevCurrentRootWindow(mouse))->drawable.id,
-        .rootX = pSprite->hot.x,
-        .rootY = pSprite->hot.y,
+        .rootX = (INT16) scaled_root_x,
+        .rootY = (INT16) scaled_root_y,
         .child = None
     };
     if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
         reply.sameScreen = xTrue;
-        reply.winX = pSprite->hot.x - pWin->drawable.x;
-        reply.winY = pSprite->hot.y - pWin->drawable.y;
+        if (!pWin->parent) {
+            reply.winX = (INT16) scaled_root_x;
+            reply.winY = (INT16) scaled_root_y;
+        } else {
+            double wx = 0.0, wy = 0.0;
+            XScaleRootToWindowCoords(pWin,
+                                     (double) pSprite->hot.x,
+                                     (double) pSprite->hot.y,
+                                     &wx, &wy);
+            reply.winX = (INT16) llround(wx);
+            reply.winY = (INT16) llround(wy);
+        }
         for (WindowPtr t = pSprite->win; t; t = t->parent)
             if (t->parent == pWin) {
                 reply.child = t->drawable.id;
@@ -6038,6 +6086,7 @@ WriteEventsToClient(ClientPtr pClient, int count, xEvent *events)
 #ifdef XINERAMA
     xEvent eventCopy;
 #endif /* XINERAMA */
+    char xscaleEventBuf[256];
     int eventlength = sizeof(xEvent);
 
     if (dispatchException & DE_DROP_EVENTS)
@@ -6085,6 +6134,13 @@ WriteEventsToClient(ClientPtr pClient, int count, xEvent *events)
         }
     }
 #endif /* XINERAMA */
+
+    if (count == 1) {
+        const xEvent *adjusted = events;
+        XScaleAdjustDeliveredEvent(pClient, events, (xEvent *) xscaleEventBuf,
+                                   sizeof(xscaleEventBuf), &adjusted);
+        events = (xEvent *) adjusted;
+    }
 
     if (EventCallback) {
         EventInfoRec eventinfo;

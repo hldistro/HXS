@@ -118,6 +118,7 @@ Equipment Corporation.
 #include "dix/window_priv.h"
 #include "include/extinit.h"
 #include "include/misc.h"
+#include "include/xscale_priv.h"
 #include "mi/mi_priv.h"         /* miPaintWindow */
 #include "os/auth.h"
 #include "os/client_priv.h"
@@ -2171,6 +2172,18 @@ ConfigureWindow(WindowPtr pWin, Mask mask, XID *vlist, ClientPtr client)
     unsigned short w = pWin->drawable.width,
         h = pWin->drawable.height, bw = pWin->borderWidth;
     int rc, action, smode = Above;
+    Bool is_toplevel_scaled = (pParent && !pParent->parent && pWin->drawable.class != InputOnly);
+    int lx = 0, ly = 0, lw = 0, lh = 0;
+    CARD16 wnum = 1, wden = 1, vnum = 1, vden = 1;
+    Bool client_uses_backing = FALSE;
+
+    if (is_toplevel_scaled) {
+        XScaleEnsureWindowLogicalInit(pWin);
+        XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+        XScaleGetWindowScale(pWin, &wnum, &wden);
+        XScaleGetClientScale(client, &vnum, &vden);
+        client_uses_backing = XScaleClientUsesBackingCoords(client, pWin);
+    }
 
     if ((pWin->drawable.class == InputOnly) && (mask & CWBorderWidth))
         return BadMatch;
@@ -2246,13 +2259,44 @@ ConfigureWindow(WindowPtr pWin, Mask mask, XID *vlist, ClientPtr client)
     if (!pParent)
         return Success;
 
+    if (is_toplevel_scaled) {
+        if (mask & CWX) {
+            if (vnum != vden)
+                x = (short) XScaleRoundRatio(x, vden, vnum);
+            lx = x;
+        }
+        if (mask & CWY) {
+            if (vnum != vden)
+                y = (short) XScaleRoundRatio(y, vden, vnum);
+            ly = y;
+        }
+        if (mask & CWWidth) {
+            if (client_uses_backing)
+                lw = XScaleUnscaleDim(w, wnum, wden);
+            else {
+                lw = w;
+                w = (unsigned short) XScaleScaleDim(lw, wnum, wden);
+            }
+        }
+        if (mask & CWHeight) {
+            if (client_uses_backing)
+                lh = XScaleUnscaleDim(h, wnum, wden);
+            else {
+                lh = h;
+                h = (unsigned short) XScaleScaleDim(lh, wnum, wden);
+            }
+        }
+    }
+
     /* Figure out if the window should be moved.  Doesn't
        make the changes to the window if event sent. */
 
     if (mask & CWStackMode)
         pSib = WhereDoIGoInTheStack(pWin, pSib, pParent->drawable.x + x,
                                     pParent->drawable.y + y,
-                                    w + (bw << 1), h + (bw << 1), smode);
+                                    (is_toplevel_scaled ? lw : w) + (bw << 1),
+                                    (is_toplevel_scaled ? lh : h) + (bw << 1),
+                                    smode);
     else
         pSib = pWin->nextSib;
 
@@ -2260,10 +2304,10 @@ ConfigureWindow(WindowPtr pWin, Mask mask, XID *vlist, ClientPtr client)
         xEvent event = {
             .u.configureRequest.window = pWin->drawable.id,
             .u.configureRequest.sibling = (mask & CWSibling) ? sibwid : None,
-            .u.configureRequest.x = x,
-            .u.configureRequest.y = y,
-            .u.configureRequest.width = w,
-            .u.configureRequest.height = h,
+            .u.configureRequest.x = is_toplevel_scaled ? (INT16) lx : x,
+            .u.configureRequest.y = is_toplevel_scaled ? (INT16) ly : y,
+            .u.configureRequest.width = is_toplevel_scaled ? (CARD16) lw : w,
+            .u.configureRequest.height = is_toplevel_scaled ? (CARD16) lh : h,
             .u.configureRequest.borderWidth = bw,
             .u.configureRequest.valueMask = mask,
             .u.configureRequest.parent = pParent->drawable.id
@@ -2298,6 +2342,8 @@ ConfigureWindow(WindowPtr pWin, Mask mask, XID *vlist, ClientPtr client)
                 /* if event is delivered, leave the actual size alone. */
                 w = pWin->drawable.width;
                 h = pWin->drawable.height;
+                if (is_toplevel_scaled)
+                    XScaleGetWindowLogicalRect(pWin, NULL, NULL, &lw, &lh);
                 size_change = FALSE;
             }
         }
@@ -2342,14 +2388,17 @@ ConfigureWindow(WindowPtr pWin, Mask mask, XID *vlist, ClientPtr client)
         }
     }
 
+    if (is_toplevel_scaled)
+        XScaleSetWindowLogicalRect(pWin, lx, ly, lw, lh);
+
     if (SubStrSend(pWin, pParent)) {
         xEvent event = {
             .u.configureNotify.window = pWin->drawable.id,
             .u.configureNotify.aboveSibling = pSib ? pSib->drawable.id : None,
-            .u.configureNotify.x = x,
-            .u.configureNotify.y = y,
-            .u.configureNotify.width = w,
-            .u.configureNotify.height = h,
+            .u.configureNotify.x = is_toplevel_scaled ? (INT16) lx : x,
+            .u.configureNotify.y = is_toplevel_scaled ? (INT16) ly : y,
+            .u.configureNotify.width = is_toplevel_scaled ? (CARD16) lw : w,
+            .u.configureNotify.height = is_toplevel_scaled ? (CARD16) lh : h,
             .u.configureNotify.borderWidth = bw,
             .u.configureNotify.override = pWin->overrideRedirect
         };
@@ -2555,6 +2604,8 @@ ReparentWindow(WindowPtr pWin, WindowPtr pParent,
 
     if (pScreen->ReparentWindow)
         (*pScreen->ReparentWindow) (pWin, pPriorParent);
+
+    XScaleHandleReparent(pWin, pPriorParent);
 
     dixScreenRaiseWindowPosition(pWin, pWin->drawable.x, pWin->drawable.y);
     ResizeChildrenWinSize(pWin, 0, 0, 0, 0);

@@ -181,6 +181,7 @@ Bool RRCrtcExists(ScreenPtr pScreen, RRCrtcPtr findCrtc);
  * @param crtc    the CRTC that had been changed
  */
 void RRDeliverCrtcEvent(ClientPtr pClient, WindowPtr pWin, RRCrtcPtr crtc);
+void RRCrtcChanged(RRCrtcPtr crtc, Bool layoutChanged);
 
 /*
  * Destroy a Crtc at shutdown

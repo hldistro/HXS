@@ -50,6 +50,7 @@
 #include "dix/screensaver_priv.h"
 #include "dix/window_priv.h"
 #include "include/extinit.h"
+#include "include/xscale_priv.h"
 #include "os/osdep.h"
 #include "Xext/panoramiX/panoramiX_priv.h"
 #include "Xext/panoramiX/panoramiXsrv.h"
@@ -339,6 +340,8 @@ compMoveWindow(WindowPtr pWin, int x, int y, WindowPtr pSib, VTKind kind)
     pScreen->MoveWindow = compMoveWindow;
 
     compFreeOldPixmap(pWin);
+    if (XScaleBypassRootComposite(pScreen))
+        XScaleReportWindowLogicalRect(pWin);
 }
 
 void
@@ -354,6 +357,8 @@ compResizeWindow(WindowPtr pWin, int x, int y,
     pScreen->ResizeWindow = compResizeWindow;
 
     compFreeOldPixmap(pWin);
+    if (XScaleBypassRootComposite(pScreen))
+        XScaleReportWindowLogicalRect(pWin);
 }
 
 void
@@ -368,6 +373,8 @@ compChangeBorderWidth(WindowPtr pWin, unsigned int bw)
     pScreen->ChangeBorderWidth = compChangeBorderWidth;
 
     compFreeOldPixmap(pWin);
+    if (XScaleBypassRootComposite(pScreen))
+        XScaleReportWindowLogicalRect(pWin);
 }
 
 void
@@ -613,32 +620,64 @@ compWindowUpdateAutomatic(WindowPtr pWin)
     /*
      * First move the region from window to screen coordinates
      */
-    RegionTranslate(pRegion, pWin->drawable.x, pWin->drawable.y);
+    if (XScaleIsScaledWindow(pWin)) {
+        int lx = 0, ly = 0, lw = 0, lh = 0;
+        int bw = wBorderWidth(pWin);
+        CARD16 snum = 1, sden = 1;
+        XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+        XScaleGetWindowScale(pWin, &snum, &sden);
+        RegionCopy(pRegion, &cw->borderClip);
+        RegionTranslate(pRegion, -pParent->drawable.x, -pParent->drawable.y);
+        SetPictureClipRegion(pDstPicture, 0, 0, pRegion);
 
-    /*
-     * Clip against the "real" border clip
-     */
-    RegionIntersect(pRegion, pRegion, &cw->borderClip);
+        int dst_w = lw + (bw << 1);
+        int dst_h = lh + (bw << 1);
+        if (dst_w > 0 && dst_h > 0) {
+            PictTransform xform = {
+                .matrix = {
+                    { pixman_double_to_fixed((double) pSrcPixmap->drawable.width / (double) dst_w), 0, 0 },
+                    { 0, pixman_double_to_fixed((double) pSrcPixmap->drawable.height / (double) dst_h), 0 },
+                    { 0, 0, IntToxFixed(1) }
+                }
+            };
+            SetPictureTransform(pSrcPicture, &xform);
+            char filter_name[] = "bilinear";
+            PictFilterPtr pFilter = PictureFindFilter(pScreen, filter_name, 8);
+            if (pFilter)
+                SetPicturePictFilter(pSrcPicture, pFilter, NULL, 0);
+            CompositePicture(PictOpSrc, pSrcPicture, 0, pDstPicture,
+                             0, 0, 0, 0,
+                             lx - bw, ly - bw,
+                             dst_w, dst_h);
+        }
+    } else {
+        RegionTranslate(pRegion, pWin->drawable.x, pWin->drawable.y);
 
-    /*
-     * Now translate from screen to dest coordinates
-     */
-    RegionTranslate(pRegion, -pParent->drawable.x, -pParent->drawable.y);
+        /*
+         * Clip against the "real" border clip
+         */
+        RegionIntersect(pRegion, pRegion, &cw->borderClip);
 
-    /*
-     * Clip the picture
-     */
-    SetPictureClipRegion(pDstPicture, 0, 0, pRegion);
+        /*
+         * Now translate from screen to dest coordinates
+         */
+        RegionTranslate(pRegion, -pParent->drawable.x, -pParent->drawable.y);
 
-    /*
-     * And paint
-     */
-    CompositePicture(PictOpSrc, pSrcPicture, 0, pDstPicture,
-                     0, 0,      /* src_x, src_y */
-                     0, 0,      /* msk_x, msk_y */
-                     pSrcPixmap->screen_x - pParent->drawable.x,
-                     pSrcPixmap->screen_y - pParent->drawable.y,
-                     pSrcPixmap->drawable.width, pSrcPixmap->drawable.height);
+        /*
+         * Clip the picture
+         */
+        SetPictureClipRegion(pDstPicture, 0, 0, pRegion);
+
+        /*
+         * And paint
+         */
+        CompositePicture(PictOpSrc, pSrcPicture, 0, pDstPicture,
+                         0, 0,      /* src_x, src_y */
+                         0, 0,      /* msk_x, msk_y */
+                         pSrcPixmap->screen_x - pParent->drawable.x,
+                         pSrcPixmap->screen_y - pParent->drawable.y,
+                         pSrcPixmap->drawable.width, pSrcPixmap->drawable.height);
+    }
     FreePicture(pSrcPicture, 0);
     FreePicture(pDstPicture, 0);
     /*

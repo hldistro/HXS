@@ -46,6 +46,7 @@
 #include <stdbool.h>
 
 #include "dix/resource_priv.h"
+#include "include/xscale_priv.h"
 #include "os/bug_priv.h"
 #include "Xext/damage/damageext_priv.h"
 
@@ -85,7 +86,9 @@ compReportDamage(DamagePtr pDamage, RegionPtr pRegion, void *closure)
     CompScreenPtr cs = GetCompScreen(pScreen);
     CompWindowPtr cw = GetCompWindow(pWin);
 
-    if (!cs->pendingScreenUpdate) {
+    if (XScaleBypassRootComposite(pScreen)) {
+        XScaleReportWindowDamage(pWin, pRegion);
+    } else if (!cs->pendingScreenUpdate) {
         QueueWorkProc(compScreenUpdate, serverClient, pScreen);
         cs->pendingScreenUpdate = true;
     }
@@ -159,6 +162,9 @@ compRedirectWindow(ClientPtr pClient, WindowPtr pWin, int update)
         for (CompClientWindowPtr ccw = cw->clients; ccw; ccw = ccw->next)
             if (ccw->update == CompositeRedirectManual)
                 return BadAccess;
+
+    if (update == CompositeRedirectManual)
+        XScaleFallbackLegacyRedirect(pWin->drawable.pScreen, pClient);
 
     /*
      * Allocate per-client per-window structure
@@ -359,6 +365,9 @@ compRedirectSubwindows(ClientPtr pClient, WindowPtr pWin, int update)
         for (CompClientWindowPtr ccw = csw->clients; ccw; ccw = ccw->next)
             if (ccw->update == CompositeRedirectManual)
                 return BadAccess;
+
+    if (update == CompositeRedirectManual)
+        XScaleFallbackLegacyRedirect(pWin->drawable.pScreen, pClient);
     /*
      * Allocate per-client per-window structure
      * The client *could* allocate multiple, but while supported,
@@ -641,6 +650,8 @@ bool compAllocPixmap(WindowPtr pWin)
         DamageRegister(&pWin->drawable, cw->damage);
         cw->damageRegistered = true;
     }
+    if (XScaleBypassRootComposite(pWin->drawable.pScreen))
+        XScaleReportWindowLogicalRect(pWin);
     status = TRUE;
 
 out:

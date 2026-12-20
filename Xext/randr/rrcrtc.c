@@ -31,6 +31,7 @@
 #include "os/bug_priv.h"
 #include "os/mathx_priv.h"
 #include "os/osdep.h"
+#include "include/xscale_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 #include "Xext/randr/rrdispatch_priv.h"
 
@@ -45,7 +46,7 @@ RESTYPE RRCrtcType = 0;
 /*
  * Notify the CRTC of some change
  */
-static void
+void
 RRCrtcChanged(RRCrtcPtr crtc, Bool layoutChanged)
 {
     ScreenPtr pScreen = crtc->pScreen;
@@ -92,6 +93,8 @@ RRCrtcCreate(ScreenPtr pScreen, void *devPrivate)
     crtc->pScreen = pScreen;
     crtc->rotation = RR_Rotate_0;
     crtc->rotations = RR_Rotate_0;
+    crtc->scale_num = 1;
+    crtc->scale_den = 1;
     crtc->devPrivate = devPrivate;
     RRTransformInit(&crtc->client_pending_transform);
     RRTransformInit(&crtc->client_current_transform);
@@ -237,6 +240,17 @@ RRCrtcNotify(RRCrtcPtr crtc,
                            &crtc->client_current_transform,
                            &crtc->transform, &crtc->f_transform,
                            &crtc->f_inverse);
+    }
+    if (mode) {
+        int phys_w = 0, phys_h = 0;
+        CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+        CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+        RRCrtcGetPhysicalScanoutSize(crtc, &phys_w, &phys_h);
+        crtc->logical_w = XScaleUnscaleDim(phys_w, snum, sden);
+        crtc->logical_h = XScaleUnscaleDim(phys_h, snum, sden);
+    } else {
+        crtc->logical_w = 0;
+        crtc->logical_h = 0;
     }
     return TRUE;
 }
@@ -1037,12 +1051,27 @@ RRModeGetScanoutSize(RRModePtr mode, PictTransformPtr transform,
 }
 
 /**
- * Returns the width/height that the crtc scans out from the framebuffer
+ * Returns the physical width/height of the crtc scanout (in hardware pixels)
+ */
+void
+RRCrtcGetPhysicalScanoutSize(RRCrtcPtr crtc, int *width, int *height)
+{
+    RRModeGetScanoutSize(crtc->mode, &crtc->transform, width, height);
+}
+
+/**
+ * Returns the logical width/height that the crtc occupies in screen space
  */
 void
 RRCrtcGetScanoutSize(RRCrtcPtr crtc, int *width, int *height)
 {
-    RRModeGetScanoutSize(crtc->mode, &crtc->transform, width, height);
+    int phys_w = 0, phys_h = 0;
+    CARD16 num = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 den = crtc->scale_den ? crtc->scale_den : 1;
+
+    RRModeGetScanoutSize(crtc->mode, &crtc->transform, &phys_w, &phys_h);
+    *width = XScaleUnscaleDim(phys_w, num, den);
+    *height = XScaleUnscaleDim(phys_h, num, den);
 }
 
 /*
@@ -1417,6 +1446,15 @@ ProcRRSetCrtcConfig(ClientPtr client)
 
             RRModeGetScanoutSize(mode, &transform, &source_width,
                                  &source_height);
+            if (crtc->scale_num > 0 && crtc->scale_den > 0 &&
+                crtc->scale_num != crtc->scale_den) {
+                source_width = XScaleUnscaleDim(source_width,
+                                                crtc->scale_num,
+                                                crtc->scale_den);
+                source_height = XScaleUnscaleDim(source_height,
+                                                 crtc->scale_num,
+                                                 crtc->scale_den);
+            }
             if (stuff->x + source_width > width) {
                 client->errorValue = stuff->x;
                 free(outputs);

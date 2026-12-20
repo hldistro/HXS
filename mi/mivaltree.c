@@ -94,6 +94,7 @@ Equipment Corporation.
 #include <X11/X.h>
 
 #include "dix/window_priv.h"
+#include "include/xscale_priv.h"
 #include "mi/mi_priv.h"
 #include "Xext/composite/compositeext_priv.h"
 
@@ -210,18 +211,22 @@ miComputeClips(WindowPtr pParent,
      * completely). If the window is completely obscured, none of the
      * universe will cover the rectangle.
      */
-    borderSize.x1 = pParent->drawable.x - wBorderWidth(pParent);
-    borderSize.y1 = pParent->drawable.y - wBorderWidth(pParent);
-    dx = (int) pParent->drawable.x + (int) pParent->drawable.width +
-        wBorderWidth(pParent);
-    if (dx > 32767)
-        dx = 32767;
-    borderSize.x2 = dx;
-    dy = (int) pParent->drawable.y + (int) pParent->drawable.height +
-        wBorderWidth(pParent);
-    if (dy > 32767)
-        dy = 32767;
-    borderSize.y2 = dy;
+    if (XScaleIsScaledWindow(pParent)) {
+        XScaleGetLogicalBorderExtent(pParent, &borderSize);
+    } else {
+        borderSize.x1 = pParent->drawable.x - wBorderWidth(pParent);
+        borderSize.y1 = pParent->drawable.y - wBorderWidth(pParent);
+        dx = (int) pParent->drawable.x + (int) pParent->drawable.width +
+            wBorderWidth(pParent);
+        if (dx > 32767)
+            dx = 32767;
+        borderSize.x2 = dx;
+        dy = (int) pParent->drawable.y + (int) pParent->drawable.height +
+            wBorderWidth(pParent);
+        if (dy > 32767)
+            dy = 32767;
+        borderSize.y2 = dy;
+    }
 
     /*
      * In redirected drawing case, reset universe to borderSize
@@ -507,6 +512,45 @@ getBorderClip(WindowPtr pWin)
         return &pWin->borderClip;
 }
 
+static void
+mivaltree_subtract_border(RegionPtr dst, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionSubtract(dst, dst, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionSubtract(dst, dst, &pWin->borderSize);
+    }
+}
+
+static void
+mivaltree_append_border(RegionPtr dst, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionAppend(dst, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionAppend(dst, &pWin->borderSize);
+    }
+}
+
+static void
+mivaltree_intersect_border(RegionPtr dst, RegionPtr src, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionIntersect(dst, src, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionIntersect(dst, src, &pWin->borderSize);
+    }
+}
+
 /*
  *-----------------------------------------------------------------------
  * miValidateTree --
@@ -585,7 +629,7 @@ miValidateTree(WindowPtr pParent,       /* Parent to validate */
 
         for (pWin = pParent->firstChild; pWin != pChild; pWin = pWin->nextSib) {
             if (pWin->viewable && !TreatAsTransparent(pWin))
-                RegionSubtract(&totalClip, &totalClip, &pWin->borderSize);
+                mivaltree_subtract_border(&totalClip, pWin);
         }
         for (pWin = pChild; pWin; pWin = pWin->nextSib)
             if (pWin->valdata && pWin->viewable)
@@ -646,14 +690,14 @@ miValidateTree(WindowPtr pParent,       /* Parent to validate */
                 for (pWin = pChild; pWin; pWin = pWin->nextSib)
                     if (pWin->valdata && pWin->viewable &&
                         !TreatAsTransparent(pWin))
-                        RegionAppend(&childUnion, &pWin->borderSize);
+                        mivaltree_append_border(&childUnion, pWin);
             }
             else {
                 pWin = pParent->lastChild;
                 while (1) {
                     if (pWin->valdata && pWin->viewable &&
                         !TreatAsTransparent(pWin))
-                        RegionAppend(&childUnion, &pWin->borderSize);
+                        mivaltree_append_border(&childUnion, pWin);
                     if (pWin == pChild)
                         break;
                     pWin = pWin->prevSib;
@@ -668,10 +712,10 @@ miValidateTree(WindowPtr pParent,       /* Parent to validate */
     for (pWin = pChild; pWin != NullWindow; pWin = pWin->nextSib) {
         if (pWin->viewable) {
             if (pWin->valdata) {
-                RegionIntersect(&childClip, &totalClip, &pWin->borderSize);
+                mivaltree_intersect_border(&childClip, &totalClip, pWin);
                 miComputeClips(pWin, pScreen, &childClip, kind, &exposed);
                 if (overlap && !TreatAsTransparent(pWin)) {
-                    RegionSubtract(&totalClip, &totalClip, &pWin->borderSize);
+                    mivaltree_subtract_border(&totalClip, pWin);
                 }
             }
             else if (pWin->visibility == VisibilityNotViewable) {

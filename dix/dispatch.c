@@ -118,6 +118,7 @@ Equipment Corporation.
 #include "dix/resource_priv.h"
 #include "dix/screenint_priv.h"
 #include "dix/screensaver_priv.h"
+#include "include/xscale_priv.h"
 #include "dix/selection_priv.h"
 #include "dix/server_priv.h"
 #include "dix/settings_priv.h"
@@ -610,12 +611,46 @@ int DoCreateWindowReq(ClientPtr client, xCreateWindowReq *stuff, XID *xids)
         client->errorValue = 0;
         return BadValue;
     }
-    WindowPtr pWin = dixCreateWindow(stuff->wid, pParent, stuff->x,
-                        stuff->y, stuff->width, stuff->height,
+
+    int wx = stuff->x;
+    int wy = stuff->y;
+    unsigned int ww = stuff->width;
+    unsigned int wh = stuff->height;
+    CARD16 vnum = 1, vden = 1;
+    Bool is_virt_toplevel = FALSE;
+    int lx = wx, ly = wy, lw = (int) ww, lh = (int) wh;
+
+    if (pParent && !pParent->parent && stuff->class != InputOnly) {
+        XScaleGetClientScale(client, &vnum, &vden);
+        if (vnum != vden) {
+            is_virt_toplevel = TRUE;
+            lx = XScaleRoundRatio(stuff->x, vden, vnum);
+            ly = XScaleRoundRatio(stuff->y, vden, vnum);
+            lw = XScaleUnscaleDim(stuff->width, vnum, vden);
+            lh = XScaleUnscaleDim(stuff->height, vnum, vden);
+            wx = lx;
+            wy = ly;
+        }
+    }
+
+    WindowPtr pWin = dixCreateWindow(stuff->wid, pParent, wx,
+                        wy, ww, wh,
                         stuff->borderWidth, stuff->class,
                         stuff->mask, (XID *) xids,
                         (int) stuff->depth, client, stuff->visual, &rc);
     if (pWin) {
+        if (pParent && !pParent->parent && stuff->class != InputOnly) {
+            ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+            if (sw) {
+                XScaleSetWindowLogicalRect(pWin, lx, ly, lw, lh);
+                if (is_virt_toplevel) {
+                    sw->mode = XSCALE_MODE_CLIENT_VIRT;
+                    sw->scale_num = vnum;
+                    sw->scale_den = vden;
+                    sw->auto_scale = FALSE;
+                }
+            }
+        }
         Mask mask = pWin->eventMask;
 
         pWin->eventMask = 0;    /* subterfuge in case AddResource fails */
@@ -903,6 +938,32 @@ ProcGetGeometry(ClientPtr client)
         reply.x = pWin->origin.x - wBorderWidth(pWin);
         reply.y = pWin->origin.y - wBorderWidth(pWin);
         reply.borderWidth = pWin->borderWidth;
+
+        if (!pWin->parent) {
+            CARD16 vnum = 1, vden = 1;
+            XScaleGetClientScale(client, &vnum, &vden);
+            if (vnum != vden) {
+                reply.width = (CARD16) XScaleScaleDim(reply.width, vnum, vden);
+                reply.height = (CARD16) XScaleScaleDim(reply.height, vnum, vden);
+            }
+        } else if (XScaleIsTopLevelWindow(pWin)) {
+            if (!XScaleClientUsesBackingCoords(client, pWin)) {
+                int lx = 0, ly = 0, lw = 0, lh = 0;
+                XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+                reply.x = (INT16) lx;
+                reply.y = (INT16) ly;
+                reply.width = (CARD16) lw;
+                reply.height = (CARD16) lh;
+            } else {
+                ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+                if (sw && sw->mode == XSCALE_MODE_CLIENT_VIRT) {
+                    int sx = reply.x, sy = reply.y;
+                    XScaleScaleClientPoint(client, &sx, &sy);
+                    reply.x = (INT16) sx;
+                    reply.y = (INT16) sy;
+                }
+            }
+        }
     }
 
     if (client->swapped) {
@@ -1111,45 +1172,78 @@ ProcTranslateCoords(ClientPtr client)
         reply.dstX = reply.dstY = 0;
     }
     else {
-        INT16 x, y;
+        int rx = 0, ry = 0;
+        int src_x = stuff->srcX, src_y = stuff->srcY;
+        double dst_x = 0.0, dst_y = 0.0;
+        WindowPtr pChild;
 
         reply.sameScreen = xTrue;
         reply.child = None;
-        /* computing absolute coordinates -- adjust to destination later */
-        x = pWin->drawable.x + stuff->srcX;
-        y = pWin->drawable.y + stuff->srcY;
-        pWin = pDst->firstChild;
-        while (pWin) {
+
+        if (!pWin->parent)
+            XScaleUnscaleClientPoint(client, &src_x, &src_y);
+        XScaleWindowToRootCoords(pWin, src_x, src_y, &rx, &ry);
+
+        pChild = pDst->firstChild;
+        while (pChild) {
             BoxRec box;
+            int cx = pChild->drawable.x;
+            int cy = pChild->drawable.y;
+            int cw = (int) pChild->drawable.width;
+            int ch = (int) pChild->drawable.height;
+            int bw = wBorderWidth(pChild);
+            int hit_x = rx, hit_y = ry;
 
-            if ((pWin->mapped) &&
-                (x >= pWin->drawable.x - wBorderWidth(pWin)) &&
-                (x < pWin->drawable.x + (int) pWin->drawable.width +
-                 wBorderWidth(pWin)) &&
-                (y >= pWin->drawable.y - wBorderWidth(pWin)) &&
-                (y < pWin->drawable.y + (int) pWin->drawable.height +
-                 wBorderWidth(pWin))
-                /* When a window is shaped, a further check
-                 * is made to see if the point is inside
-                 * borderSize
-                 */
-                && (!wBoundingShape(pWin) ||
-                    RegionContainsPoint(&pWin->borderSize, x, y, &box))
-
-                && (!wInputShape(pWin) ||
-                    RegionContainsPoint(wInputShape(pWin),
-                                        x - pWin->drawable.x,
-                                        y - pWin->drawable.y, &box))
-                ) {
-                reply.child = pWin->drawable.id;
-                pWin = (WindowPtr) NULL;
+            if (XScaleIsTopLevelWindow(pChild)) {
+                XScaleGetWindowLogicalRect(pChild, &cx, &cy, &cw, &ch);
+                cx += bw;
+                cy += bw;
+            } else {
+                double dx, dy;
+                XScaleRootToWindowCoords(pChild, (double) rx, (double) ry, &dx, &dy);
+                hit_x = pChild->drawable.x + (int) llround(dx);
+                hit_y = pChild->drawable.y + (int) llround(dy);
             }
-            else
-                pWin = pWin->nextSib;
+
+            if ((pChild->mapped) &&
+                (hit_x >= cx - bw) &&
+                (hit_x < cx + cw + bw) &&
+                (hit_y >= cy - bw) &&
+                (hit_y < cy + ch + bw)) {
+                Bool shape_hit = TRUE;
+                if (wBoundingShape(pChild)) {
+                    if (XScaleIsTopLevelWindow(pChild)) {
+                        RegionRec lborder;
+                        XScaleGetLogicalBorderSize(pChild, &lborder);
+                        shape_hit = RegionContainsPoint(&lborder, hit_x, hit_y, &box);
+                        RegionUninit(&lborder);
+                    } else {
+                        shape_hit = RegionContainsPoint(&pChild->borderSize, hit_x, hit_y, &box);
+                    }
+                }
+                if (shape_hit && wInputShape(pChild)) {
+                    double ix, iy;
+                    XScaleRootToWindowCoords(pChild, (double) rx, (double) ry, &ix, &iy);
+                    shape_hit = RegionContainsPoint(wInputShape(pChild),
+                                                    (int) llround(ix),
+                                                    (int) llround(iy), &box);
+                }
+                if (shape_hit) {
+                    reply.child = pChild->drawable.id;
+                    break;
+                }
+            }
+            pChild = pChild->nextSib;
         }
+
         /* adjust to destination coordinates */
-        reply.dstX = x - pDst->drawable.x;
-        reply.dstY = y - pDst->drawable.y;
+        XScaleRootToWindowCoords(pDst, (double) rx, (double) ry, &dst_x, &dst_y);
+        int final_x = (int) llround(dst_x);
+        int final_y = (int) llround(dst_y);
+        if (!pDst->parent)
+            XScaleScaleClientPoint(client, &final_x, &final_y);
+        reply.dstX = (INT16) final_x;
+        reply.dstY = (INT16) final_y;
     }
 
     if (client->swapped) {

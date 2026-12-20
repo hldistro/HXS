@@ -55,6 +55,7 @@ SOFTWARE.
 #include "dix/input_priv.h"
 #include "dix/window_priv.h"
 #include "include/regionstr.h"
+#include "include/xscale_priv.h"
 #include "mi/mi_priv.h"
 
 #include "windowstr.h"
@@ -177,7 +178,13 @@ miMarkOverlappedWindows(WindowPtr pWin, WindowPtr pFirst, WindowPtr *ppLayerWin)
         pFirst = pFirst->nextSib;
     }
     if ((pChild = pFirst)) {
-        box = RegionExtents(&pWin->borderSize);
+        BoxRec lbox;
+        if (XScaleIsScaledWindow(pWin)) {
+            XScaleGetLogicalBorderExtent(pWin, &lbox);
+            box = &lbox;
+        } else {
+            box = RegionExtents(&pWin->borderSize);
+        }
         pLast = pChild->parent->lastChild;
         while (1) {
             if (pChild->viewable) {
@@ -185,7 +192,16 @@ miMarkOverlappedWindows(WindowPtr pWin, WindowPtr pFirst, WindowPtr *ppLayerWin)
                     SetWinSize(pChild);
                 if (RegionBroken(&pChild->borderSize))
                     SetBorderSize(pChild);
-                if (RegionContainsRect(&pChild->borderSize, box)) {
+                Bool hits = FALSE;
+                if (XScaleIsScaledWindow(pChild)) {
+                    RegionRec child_lborder;
+                    XScaleGetLogicalBorderSize(pChild, &child_lborder);
+                    hits = RegionContainsRect(&child_lborder, box);
+                    RegionUninit(&child_lborder);
+                } else {
+                    hits = RegionContainsRect(&pChild->borderSize, box);
+                }
+                if (hits) {
                     (*MarkWindow) (pChild);
                     anyMarked = TRUE;
                     if (pChild->firstChild) {
@@ -752,44 +768,70 @@ miSpriteTrace(SpritePtr pSprite, int x, int y)
 
     pWin = DeepestSpriteWin(pSprite)->firstChild;
     while (pWin) {
-        if ((pWin->mapped) &&
-            (x >= pWin->drawable.x - wBorderWidth(pWin)) &&
-            (x < pWin->drawable.x + (int) pWin->drawable.width +
-             wBorderWidth(pWin)) &&
-            (y >= pWin->drawable.y - wBorderWidth(pWin)) &&
-            (y < pWin->drawable.y + (int) pWin->drawable.height +
-             wBorderWidth(pWin))
-            /* When a window is shaped, a further check
-             * is made to see if the point is inside
-             * borderSize
-             */
-            && (!wBoundingShape(pWin) || PointInBorderSize(pWin, x, y))
-            && (!wInputShape(pWin) ||
-                RegionContainsPoint(wInputShape(pWin),
-                                    x - pWin->drawable.x,
-                                    y - pWin->drawable.y, &box))
-            /* In rootless mode windows may be offscreen, even when
-             * they're in X's stack. (E.g. if the native window system
-             * implements some form of virtual desktop system).
-             */
-            && !pWin->unhittable) {
-            if (pSprite->spriteTraceGood >= pSprite->spriteTraceSize) {
-                WindowPtr *newTrace;
-                int newSize = pSprite->spriteTraceSize + 10;
+        int bw = wBorderWidth(pWin);
+        int hit_x = x, hit_y = y;
+        Bool is_scaled_top = XScaleIsScaledWindow(pWin);
+        int wx = pWin->drawable.x;
+        int wy = pWin->drawable.y;
+        int ww = (int) pWin->drawable.width;
+        int wh = (int) pWin->drawable.height;
+        CARD16 wnum = 1, wden = 1;
 
-                newTrace = reallocarray(pSprite->spriteTrace,
-                                        newSize,
-                                        sizeof(WindowPtr));
-                if (!newTrace)
-                    return DeepestSpriteWin(pSprite);
-                pSprite->spriteTraceSize = newSize;
-                pSprite->spriteTrace = newTrace;
-            }
-            pSprite->spriteTrace[pSprite->spriteTraceGood++] = pWin;
-            pWin = pWin->firstChild;
+        if (is_scaled_top) {
+            XScaleGetWindowLogicalRect(pWin, &wx, &wy, &ww, &wh);
+            wx += bw;
+            wy += bw;
+            XScaleGetWindowScale(pWin, &wnum, &wden);
         }
-        else
-            pWin = pWin->nextSib;
+
+        if ((pWin->mapped) &&
+            (hit_x >= wx - bw) &&
+            (hit_x < wx + ww + bw) &&
+            (hit_y >= wy - bw) &&
+            (hit_y < wy + wh + bw)) {
+            Bool shape_hit = TRUE;
+
+            if (wBoundingShape(pWin)) {
+                if (is_scaled_top) {
+                    RegionRec lborder;
+                    XScaleGetLogicalBorderSize(pWin, &lborder);
+                    shape_hit = RegionContainsPoint(&lborder, hit_x, hit_y, &box);
+                    RegionUninit(&lborder);
+                } else {
+                    shape_hit = PointInBorderSize(pWin, hit_x, hit_y);
+                }
+            }
+            if (shape_hit && wInputShape(pWin)) {
+                int ix = is_scaled_top ? XScaleRoundRatio(hit_x - wx, wnum, wden)
+                                       : (hit_x - pWin->drawable.x);
+                int iy = is_scaled_top ? XScaleRoundRatio(hit_y - wy, wnum, wden)
+                                       : (hit_y - pWin->drawable.y);
+                shape_hit = RegionContainsPoint(wInputShape(pWin), ix, iy, &box);
+            }
+
+            if (shape_hit && !pWin->unhittable) {
+                if (pSprite->spriteTraceGood >= pSprite->spriteTraceSize) {
+                    WindowPtr *newTrace;
+                    int newSize = pSprite->spriteTraceSize + 10;
+
+                    newTrace = reallocarray(pSprite->spriteTrace,
+                                            newSize,
+                                            sizeof(WindowPtr));
+                    if (!newTrace)
+                        return DeepestSpriteWin(pSprite);
+                    pSprite->spriteTraceSize = newSize;
+                    pSprite->spriteTrace = newTrace;
+                }
+                pSprite->spriteTrace[pSprite->spriteTraceGood++] = pWin;
+                if (is_scaled_top) {
+                    x = pWin->drawable.x + XScaleRoundRatio(hit_x - wx, wnum, wden);
+                    y = pWin->drawable.y + XScaleRoundRatio(hit_y - wy, wnum, wden);
+                }
+                pWin = pWin->firstChild;
+                continue;
+            }
+        }
+        pWin = pWin->nextSib;
     }
     return DeepestSpriteWin(pSprite);
 }

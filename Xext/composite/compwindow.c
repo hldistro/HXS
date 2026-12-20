@@ -234,6 +234,8 @@ compUnrealizeWindow(WindowPtr pWin)
     bool ret = TRUE;
 
     pScreen->UnrealizeWindow = cs->UnrealizeWindow;
+    if (XScaleBypassRootComposite(pScreen))
+        XScaleReportWindowLogicalRect(pWin);
     compCheckRedirect(pWin);
     if (!(*pScreen->UnrealizeWindow) (pWin))
         ret = FALSE;
@@ -538,6 +540,10 @@ void compWindowDestroy(CallbackListPtr *pcbl, ScreenPtr pScreen, WindowPtr pWin)
     CompWindowPtr cw;
     CompSubwindowsPtr csw;
 
+    /* Unredirecting a dying window must not reallocate its backing. */
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+    if (sw)
+        sw->manual_redirect = FALSE;
     while ((cw = GetCompWindow(pWin)))
         FreeResource(cw->clients->id, X11_RESTYPE_NONE);
     while ((csw = GetCompSubwindows(pWin)))
@@ -617,15 +623,19 @@ compWindowUpdateAutomatic(WindowPtr pWin)
                                            serverClient,
                                            &error);
 
-    /*
-     * First move the region from window to screen coordinates
-     */
+    if (!pSrcPicture || !pDstPicture) {
+        if (pSrcPicture)
+            FreePicture(pSrcPicture, 0);
+        if (pDstPicture)
+            FreePicture(pDstPicture, 0);
+        DamageEmpty(cw->damage);
+        return;
+    }
+
     if (XScaleIsScaledWindow(pWin)) {
         int lx = 0, ly = 0, lw = 0, lh = 0;
         int bw = wBorderWidth(pWin);
-        CARD16 snum = 1, sden = 1;
         XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
-        XScaleGetWindowScale(pWin, &snum, &sden);
         RegionCopy(pRegion, &cw->borderClip);
         RegionTranslate(pRegion, -pParent->drawable.x, -pParent->drawable.y);
         SetPictureClipRegion(pDstPicture, 0, 0, pRegion);
@@ -647,11 +657,14 @@ compWindowUpdateAutomatic(WindowPtr pWin)
                 SetPicturePictFilter(pSrcPicture, pFilter, NULL, 0);
             CompositePicture(PictOpSrc, pSrcPicture, 0, pDstPicture,
                              0, 0, 0, 0,
-                             lx - bw, ly - bw,
+                             lx, ly,
                              dst_w, dst_h);
         }
     } else {
-        RegionTranslate(pRegion, pWin->drawable.x, pWin->drawable.y);
+        if (XScaleBypassRootComposite(pScreen) && !pParent->parent)
+            RegionCopy(pRegion, &cw->borderClip);
+        else
+            RegionTranslate(pRegion, pWin->drawable.x, pWin->drawable.y);
 
         /*
          * Clip against the "real" border clip

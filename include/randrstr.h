@@ -129,6 +129,7 @@ struct _rrCrtc {
     CARD16 scale_num;
     CARD16 scale_den;
     int logical_w, logical_h;
+    Bool scale_explicit;
 };
 
 struct _rrOutput {

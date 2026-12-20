@@ -52,6 +52,19 @@
 
 #include "compint.h"
 #include "compositeext_intern.h"
+#include "compositeext_priv.h"
+
+int
+compRedirectForScale(WindowPtr pWin, Bool enable)
+{
+    CompScreenPtr cs = GetCompScreen(pWin->drawable.pScreen);
+
+    if (!cs || pWin == cs->pOverlayWin)
+        return BadMatch;
+    if (enable)
+        return compRedirectWindow(serverClient, pWin, CompositeRedirectAutomatic);
+    return compUnredirectWindow(serverClient, pWin, CompositeRedirectAutomatic);
+}
 
 static Bool
 compScreenUpdate(ClientPtr pClient, void *closure)
@@ -59,7 +72,21 @@ compScreenUpdate(ClientPtr pClient, void *closure)
     ScreenPtr pScreen = closure;
     CompScreenPtr cs = GetCompScreen(pScreen);
 
-    compPaintChildrenToWindow(pScreen->root);
+    if (XScaleBypassRootComposite(pScreen)) {
+        /* DamageReportNonEmpty only fires on an empty -> dirty transition.
+         * Drain the accumulated region every frame. Keep cw->damaged set
+         * for a later GetImage(root) and paint nested redirects first. */
+        for (WindowPtr win = pScreen->root->lastChild; win; win = win->prevSib) {
+            CompWindowPtr cw = GetCompWindow(win);
+            compPaintChildrenToWindow(win);
+            if (cw && cw->damageRegistered && cw->damaged) {
+                XScaleReportWindowDamage(win, DamageRegion(cw->damage));
+                DamageEmpty(cw->damage);
+            }
+        }
+    } else {
+        compPaintChildrenToWindow(pScreen->root);
+    }
 
     /* Next damage will restore the worker */
     cs->pendingScreenUpdate = false;
@@ -86,12 +113,8 @@ compReportDamage(DamagePtr pDamage, RegionPtr pRegion, void *closure)
     CompScreenPtr cs = GetCompScreen(pScreen);
     CompWindowPtr cw = GetCompWindow(pWin);
 
-    if (XScaleBypassRootComposite(pScreen)) {
-        XScaleReportWindowDamage(pWin, pRegion);
-    } else if (!cs->pendingScreenUpdate) {
-        QueueWorkProc(compScreenUpdate, serverClient, pScreen);
-        cs->pendingScreenUpdate = true;
-    }
+    if (!cs->pendingScreenUpdate)
+        cs->pendingScreenUpdate = QueueWorkProc(compScreenUpdate, serverClient, pScreen);
     cw->damaged = true;
 
     compMarkAncestors(pWin);
@@ -163,9 +186,6 @@ compRedirectWindow(ClientPtr pClient, WindowPtr pWin, int update)
             if (ccw->update == CompositeRedirectManual)
                 return BadAccess;
 
-    if (update == CompositeRedirectManual)
-        XScaleFallbackLegacyRedirect(pWin->drawable.pScreen, pClient);
-
     /*
      * Allocate per-client per-window structure
      * The client *could* allocate multiple, but while supported,
@@ -236,6 +256,8 @@ compRedirectWindow(ClientPtr pClient, WindowPtr pWin, int update)
     if (anyMarked)
         compHandleMarkedWindows(pWin, pLayerWin);
 
+    if (status == Success && update == CompositeRedirectManual)
+        XScaleSetManualRedirect(pWin, pClient);
     return status;
 }
 
@@ -277,6 +299,7 @@ compFreeClientWindow(WindowPtr pWin, XID id)
     CompWindowPtr cw = GetCompWindow(pWin);
     WindowPtr pLayerWin;
     PixmapPtr pPixmap = NULL;
+    bool manual = false;
 
     if (!cw)
         return;
@@ -284,8 +307,10 @@ compFreeClientWindow(WindowPtr pWin, XID id)
                     (ccw = *prev); prev = &ccw->next) {
         if (ccw->id == id) {
             *prev = ccw->next;
-            if (ccw->update == CompositeRedirectManual)
+            if (ccw->update == CompositeRedirectManual) {
+                manual = true;
                 cw->update = CompositeRedirectAutomatic;
+            }
             free(ccw);
             break;
         }
@@ -325,6 +350,8 @@ compFreeClientWindow(WindowPtr pWin, XID id)
         compRestoreWindow(pWin, pPixmap);
         dixDestroyPixmap(pPixmap, 0);
     }
+    if (manual)
+        XScaleSetManualRedirect(pWin, NULL);
 }
 
 /*
@@ -366,8 +393,6 @@ compRedirectSubwindows(ClientPtr pClient, WindowPtr pWin, int update)
             if (ccw->update == CompositeRedirectManual)
                 return BadAccess;
 
-    if (update == CompositeRedirectManual)
-        XScaleFallbackLegacyRedirect(pWin->drawable.pScreen, pClient);
     /*
      * Allocate per-client per-window structure
      * The client *could* allocate multiple, but while supported,

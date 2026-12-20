@@ -58,6 +58,7 @@
 #include "cursorstr.h"
 #include "xace.h"
 #include "protocol-versions.h"
+#include "include/xscale_priv.h"
 
 Bool noRenderExtension = FALSE;
 Bool usePanoramiX = FALSE;
@@ -495,6 +496,48 @@ PictOpValid(CARD8 op)
 }
 
 static int
+snapshot_render_picture(PicturePtr picture, PicturePtr *result)
+{
+    *result = NULL;
+    if (!picture || !picture->pDrawable || picture->subWindowMode != IncludeInferiors)
+        return Success;
+    DrawablePtr drawable = picture->pDrawable;
+    PixmapPtr pixmap = NULL;
+    int error = XScaleSnapshotRoot(drawable, 0, 0, drawable->width, drawable->height, &pixmap);
+    if (error != Success || !pixmap)
+        return error;
+    XID values[] = { picture->repeat ? picture->repeatType : RepeatNone,
+                     picture->componentAlpha };
+    PicturePtr copy = CreatePicture(None, &pixmap->drawable, picture->pFormat,
+                                    CPRepeat | CPComponentAlpha, values, serverClient, &error);
+    dixDestroyPixmap(pixmap, None);
+    if (!copy)
+        return error;
+    if (picture->alphaMap) {
+        DevUnion alpha[3] = { {.ptr = picture->alphaMap},
+                              {.val = picture->alphaOrigin.x},
+                              {.val = picture->alphaOrigin.y} };
+        error = ChangePicture(copy, CPAlphaMap | CPAlphaXOrigin | CPAlphaYOrigin,
+                              NULL, alpha, serverClient);
+    }
+    if (error == Success && picture->clientClip)
+        error = SetPictureClipRegion(copy, picture->clipOrigin.x, picture->clipOrigin.y,
+                                     picture->clientClip);
+    if (error == Success && picture->transform)
+        error = SetPictureTransform(copy, picture->transform);
+    char *filter = PictureGetFilterName(picture->filter);
+    if (error == Success && filter)
+        error = SetPictureFilter(copy, filter, strlen(filter),
+                                 picture->filter_params, picture->filter_nparams);
+    if (error != Success) {
+        FreePicture(copy, None);
+        return error;
+    }
+    *result = copy;
+    return Success;
+}
+
+static int
 SingleRenderComposite(ClientPtr client, xRenderCompositeReq *stuff)
 {
     PicturePtr pSrc, pMask, pDst;
@@ -519,15 +562,28 @@ SingleRenderComposite(ClientPtr client, xRenderCompositeReq *stuff)
                                                                    pDrawable->
                                                                    pScreen))
         return BadMatch;
+    PicturePtr src_snapshot = NULL, mask_snapshot = NULL;
+    int error = snapshot_render_picture(pSrc, &src_snapshot);
+    if (error == Success)
+        error = snapshot_render_picture(pMask, &mask_snapshot);
+    if (error != Success) {
+        if (src_snapshot)
+            FreePicture(src_snapshot, None);
+        return error;
+    }
     CompositePicture(stuff->op,
-                     pSrc,
-                     pMask,
+                     src_snapshot ? src_snapshot : pSrc,
+                     mask_snapshot ? mask_snapshot : pMask,
                      pDst,
                      stuff->xSrc,
                      stuff->ySrc,
                      stuff->xMask,
                      stuff->yMask,
                      stuff->xDst, stuff->yDst, stuff->width, stuff->height);
+    if (src_snapshot)
+        FreePicture(src_snapshot, None);
+    if (mask_snapshot)
+        FreePicture(mask_snapshot, None);
     return Success;
 }
 

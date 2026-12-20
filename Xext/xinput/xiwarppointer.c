@@ -30,6 +30,7 @@
  */
 
 #include <dix-config.h>
+#include <math.h>
 
 #include <X11/X.h>              /* for inputstr.h    */
 #include <X11/Xproto.h>         /* Request macro     */
@@ -40,6 +41,7 @@
 #include "dix/dix_priv.h"
 #include "dix/input_priv.h"
 #include "dix/request_priv.h"
+#include "include/xscale_priv.h"
 #include "mi/mipointer_priv.h"
 #include "handlers.h"
 
@@ -77,8 +79,7 @@ ProcXIWarpPointer(ClientPtr client)
     DeviceIntPtr pDev;
     SpritePtr pSprite;
     ScreenPtr newScreen;
-    int src_x, src_y;
-    int dst_x, dst_y;
+    double src_x, src_y, dst_x, dst_y;
 
     /* FIXME: panoramix stuff is missing, look at ProcWarpPointer */
 
@@ -113,7 +114,7 @@ ProcXIWarpPointer(ClientPtr client)
     dst_y = stuff->dst_y / (double) (1 << 16);
 
     if (stuff->src_win != None) {
-        int winX, winY;
+        double sx, sy;
         WindowPtr src;
 
         rc = dixLookupWindow(&src, stuff->src_win, client, DixGetAttrAccess);
@@ -122,38 +123,43 @@ ProcXIWarpPointer(ClientPtr client)
             return rc;
         }
 
-        winX = src->drawable.x;
-        winY = src->drawable.y;
+        XScaleRootToWindowCoords(src, x, y, &sx, &sy);
+        if (!src->parent) {
+            double factor = XScaleClientFactor(client);
+            sx *= factor;
+            sy *= factor;
+        }
         if (src->drawable.pScreen != pSprite->hotPhys.pScreen ||
-            x < winX + src_x ||
-            y < winY + src_y ||
-            (stuff->src_width != 0 &&
-             winX + src_x + (int) stuff->src_width < 0) ||
-            (stuff->src_height != 0 &&
-             winY + src_y + (int) stuff->src_height < y) ||
-            !PointInWindowIsVisible(src, x, y))
+            sx < src_x || sy < src_y ||
+            (stuff->src_width && sx >= src_x + stuff->src_width) ||
+            (stuff->src_height && sy >= src_y + stuff->src_height) ||
+            (src->parent && !PointInWindowIsVisible(src, x, y)))
             return Success;
     }
 
-    if (dest) {
-        x = dest->drawable.x;
-        y = dest->drawable.y;
-        newScreen = dest->drawable.pScreen;
+    newScreen = dest ? dest->drawable.pScreen : pSprite->hotPhys.pScreen;
+    if (!dest || !dest->parent) {
+        double factor = XScaleClientFactor(client);
+        dst_x /= factor;
+        dst_y /= factor;
     }
-    else
-        newScreen = pSprite->hotPhys.pScreen;
-
-    x += dst_x;
-    y += dst_y;
+    if (dest)
+        XScaleWindowToRootPoint(dest, dst_x, dst_y, &dst_x, &dst_y);
+    else {
+        dst_x += x;
+        dst_y += y;
+    }
+    x = llround(dst_x);
+    y = llround(dst_y);
 
     if (x < 0)
         x = 0;
-    else if (x > newScreen->width)
+    else if (x >= newScreen->width)
         x = newScreen->width - 1;
 
     if (y < 0)
         y = 0;
-    else if (y > newScreen->height)
+    else if (y >= newScreen->height)
         y = newScreen->height - 1;
 
     if (newScreen == pSprite->hotPhys.pScreen) {

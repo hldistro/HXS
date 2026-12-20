@@ -173,6 +173,45 @@ miShapedWindowIn(RegionPtr universe, RegionPtr bounding,
 				    HasBorder((w)) && \
 				    (w)->backgroundState == ParentRelative)
 
+static void
+mivaltree_subtract_border(RegionPtr dst, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionSubtract(dst, dst, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionSubtract(dst, dst, &pWin->borderSize);
+    }
+}
+
+static void
+mivaltree_append_border(RegionPtr dst, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionAppend(dst, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionAppend(dst, &pWin->borderSize);
+    }
+}
+
+static void
+mivaltree_intersect_border(RegionPtr dst, RegionPtr src, WindowPtr pWin)
+{
+    if (XScaleIsScaledWindow(pWin)) {
+        RegionRec lborder;
+        XScaleGetLogicalBorderSize(pWin, &lborder);
+        RegionIntersect(dst, src, &lborder);
+        RegionUninit(&lborder);
+    } else {
+        RegionIntersect(dst, src, &pWin->borderSize);
+    }
+}
+
 /*
  *-----------------------------------------------------------------------
  * miComputeClips --
@@ -211,22 +250,18 @@ miComputeClips(WindowPtr pParent,
      * completely). If the window is completely obscured, none of the
      * universe will cover the rectangle.
      */
-    if (XScaleIsScaledWindow(pParent)) {
-        XScaleGetLogicalBorderExtent(pParent, &borderSize);
-    } else {
-        borderSize.x1 = pParent->drawable.x - wBorderWidth(pParent);
-        borderSize.y1 = pParent->drawable.y - wBorderWidth(pParent);
-        dx = (int) pParent->drawable.x + (int) pParent->drawable.width +
-            wBorderWidth(pParent);
-        if (dx > 32767)
-            dx = 32767;
-        borderSize.x2 = dx;
-        dy = (int) pParent->drawable.y + (int) pParent->drawable.height +
-            wBorderWidth(pParent);
-        if (dy > 32767)
-            dy = 32767;
-        borderSize.y2 = dy;
-    }
+    borderSize.x1 = pParent->drawable.x - wBorderWidth(pParent);
+    borderSize.y1 = pParent->drawable.y - wBorderWidth(pParent);
+    dx = (int) pParent->drawable.x + (int) pParent->drawable.width +
+        wBorderWidth(pParent);
+    if (dx > 32767)
+        dx = 32767;
+    borderSize.x2 = dx;
+    dy = (int) pParent->drawable.y + (int) pParent->drawable.height +
+        wBorderWidth(pParent);
+    if (dy > 32767)
+        dy = 32767;
+    borderSize.y2 = dy;
 
     /*
      * In redirected drawing case, reset universe to borderSize
@@ -398,13 +433,13 @@ miComputeClips(WindowPtr pParent,
              (pChild->drawable.x < pParent->lastChild->drawable.x))) {
             for (; pChild; pChild = pChild->nextSib) {
                 if (pChild->viewable && !TreatAsTransparent(pChild))
-                    RegionAppend(&childUnion, &pChild->borderSize);
+                    mivaltree_append_border(&childUnion, pChild);
             }
         }
         else {
             for (pChild = pParent->lastChild; pChild; pChild = pChild->prevSib) {
                 if (pChild->viewable && !TreatAsTransparent(pChild))
-                    RegionAppend(&childUnion, &pChild->borderSize);
+                    mivaltree_append_border(&childUnion, pChild);
             }
         }
         RegionValidate(&childUnion, &overlap);
@@ -421,8 +456,7 @@ miComputeClips(WindowPtr pParent,
                      * Figure out the new universe from the child's
                      * perspective and recurse.
                      */
-                    RegionIntersect(&childUniverse,
-                                    universe, &pChild->borderSize);
+                    mivaltree_intersect_border(&childUniverse, universe, pChild);
                     miComputeClips(pChild, pScreen, &childUniverse, kind,
                                    exposed);
                 }
@@ -432,7 +466,7 @@ miComputeClips(WindowPtr pParent,
                  * other sibling.
                  */
                 if (overlap && !TreatAsTransparent(pChild))
-                    RegionSubtract(universe, universe, &pChild->borderSize);
+                    mivaltree_subtract_border(universe, pChild);
             }
         }
         if (!overlap)
@@ -510,45 +544,6 @@ getBorderClip(WindowPtr pWin)
         return compGetRedirectBorderClip(pWin);
     else
         return &pWin->borderClip;
-}
-
-static void
-mivaltree_subtract_border(RegionPtr dst, WindowPtr pWin)
-{
-    if (XScaleIsScaledWindow(pWin)) {
-        RegionRec lborder;
-        XScaleGetLogicalBorderSize(pWin, &lborder);
-        RegionSubtract(dst, dst, &lborder);
-        RegionUninit(&lborder);
-    } else {
-        RegionSubtract(dst, dst, &pWin->borderSize);
-    }
-}
-
-static void
-mivaltree_append_border(RegionPtr dst, WindowPtr pWin)
-{
-    if (XScaleIsScaledWindow(pWin)) {
-        RegionRec lborder;
-        XScaleGetLogicalBorderSize(pWin, &lborder);
-        RegionAppend(dst, &lborder);
-        RegionUninit(&lborder);
-    } else {
-        RegionAppend(dst, &pWin->borderSize);
-    }
-}
-
-static void
-mivaltree_intersect_border(RegionPtr dst, RegionPtr src, WindowPtr pWin)
-{
-    if (XScaleIsScaledWindow(pWin)) {
-        RegionRec lborder;
-        XScaleGetLogicalBorderSize(pWin, &lborder);
-        RegionIntersect(dst, src, &lborder);
-        RegionUninit(&lborder);
-    } else {
-        RegionIntersect(dst, src, &pWin->borderSize);
-    }
 }
 
 /*

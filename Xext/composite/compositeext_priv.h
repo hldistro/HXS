@@ -11,6 +11,7 @@
 
 void compSetRedirectBorderClip(WindowPtr pWin, RegionPtr pRegion);
 RegionPtr compGetRedirectBorderClip(WindowPtr pWin);
+int compRedirectForScale(WindowPtr pWin, Bool enable);
 
 void PanoramiXCompositeInit(void);
 void PanoramiXCompositeReset(void);

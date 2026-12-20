@@ -628,6 +628,11 @@ int DoCreateWindowReq(ClientPtr client, xCreateWindowReq *stuff, XID *xids)
             ly = XScaleRoundRatio(stuff->y, vden, vnum);
             lw = XScaleUnscaleDim(stuff->width, vnum, vden);
             lh = XScaleUnscaleDim(stuff->height, vnum, vden);
+            if (lx < INT16_MIN || lx > INT16_MAX || ly < INT16_MIN || ly > INT16_MAX ||
+                lw > INT16_MAX || lh > INT16_MAX ||
+                ww + 2 * stuff->borderWidth > INT16_MAX ||
+                wh + 2 * stuff->borderWidth > INT16_MAX)
+                return BadValue;
             wx = lx;
             wy = ly;
         }
@@ -657,6 +662,11 @@ int DoCreateWindowReq(ClientPtr client, xCreateWindowReq *stuff, XID *xids)
         if (!AddResource(stuff->wid, X11_RESTYPE_WINDOW, (void *) pWin))
             return BadAlloc;
         pWin->eventMask = mask;
+        if (is_virt_toplevel) {
+            rc = XScaleChangeWindowMode(pWin, XSCALE_MODE_CLIENT_VIRT, vnum, vden);
+            if (rc != Success)
+                FreeResource(stuff->wid, X11_RESTYPE_NONE);
+        }
     }
     return rc;
 }
@@ -946,7 +956,7 @@ ProcGetGeometry(ClientPtr client)
                 reply.width = (CARD16) XScaleScaleDim(reply.width, vnum, vden);
                 reply.height = (CARD16) XScaleScaleDim(reply.height, vnum, vden);
             }
-        } else if (XScaleIsTopLevelWindow(pWin)) {
+        } else if (XScaleIsManagedWindow(pWin)) {
             if (!XScaleClientUsesBackingCoords(client, pWin)) {
                 int lx = 0, ly = 0, lw = 0, lh = 0;
                 XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
@@ -1172,18 +1182,37 @@ ProcTranslateCoords(ClientPtr client)
         reply.dstX = reply.dstY = 0;
     }
     else {
-        int rx = 0, ry = 0;
-        int src_x = stuff->srcX, src_y = stuff->srcY;
+        double rx, ry;
+        double src_x = stuff->srcX, src_y = stuff->srcY;
         double dst_x = 0.0, dst_y = 0.0;
         WindowPtr pChild;
 
         reply.sameScreen = xTrue;
         reply.child = None;
 
-        if (!pWin->parent)
-            XScaleUnscaleClientPoint(client, &src_x, &src_y);
-        XScaleWindowToRootCoords(pWin, src_x, src_y, &rx, &ry);
+        /* Round only at the protocol boundary. Adjacent backing pixels
+         * can map to the same integer root coordinate at high DPI. */
+        if (!pWin->parent) {
+            double factor = XScaleClientFactor(client);
+            src_x /= factor;
+            src_y /= factor;
+        }
+        XScaleWindowToRootPoint(pWin, src_x, src_y, &rx, &ry);
+        WindowPtr src_top = XScaleTopLevelAncestor(pWin);
+        WindowPtr dst_top = XScaleTopLevelAncestor(pDst);
+        if (src_top && src_top == dst_top) {
+            dst_x = src_x + pWin->drawable.x - pDst->drawable.x;
+            dst_y = src_y + pWin->drawable.y - pDst->drawable.y;
+        }
+        else
+            XScaleRootToWindowCoords(pDst, rx, ry, &dst_x, &dst_y);
 
+        /* In backing space pick the same pixel as miSpriteTrace. In
+         * logical space a window still contains its last fractional pixel
+         * even when the integer reply rounds up to the next window. */
+        Bool backing = dst_top && XScaleIsScaledWindow(dst_top);
+        int hit_x = pDst->drawable.x + (backing ? round(dst_x) : floor(dst_x));
+        int hit_y = pDst->drawable.y + (backing ? round(dst_y) : floor(dst_y));
         pChild = pDst->firstChild;
         while (pChild) {
             BoxRec box;
@@ -1192,18 +1221,9 @@ ProcTranslateCoords(ClientPtr client)
             int cw = (int) pChild->drawable.width;
             int ch = (int) pChild->drawable.height;
             int bw = wBorderWidth(pChild);
-            int hit_x = rx, hit_y = ry;
 
-            if (XScaleIsTopLevelWindow(pChild)) {
-                XScaleGetWindowLogicalRect(pChild, &cx, &cy, &cw, &ch);
-                cx += bw;
-                cy += bw;
-            } else {
-                double dx, dy;
-                XScaleRootToWindowCoords(pChild, (double) rx, (double) ry, &dx, &dy);
-                hit_x = pChild->drawable.x + (int) llround(dx);
-                hit_y = pChild->drawable.y + (int) llround(dy);
-            }
+            if (XScaleIsManagedWindow(pChild))
+                XScaleGetWindowLogicalRect(pChild, NULL, NULL, &cw, &ch);
 
             if ((pChild->mapped) &&
                 (hit_x >= cx - bw) &&
@@ -1212,7 +1232,7 @@ ProcTranslateCoords(ClientPtr client)
                 (hit_y < cy + ch + bw)) {
                 Bool shape_hit = TRUE;
                 if (wBoundingShape(pChild)) {
-                    if (XScaleIsTopLevelWindow(pChild)) {
+                    if (XScaleIsScaledWindow(pChild)) {
                         RegionRec lborder;
                         XScaleGetLogicalBorderSize(pChild, &lborder);
                         shape_hit = RegionContainsPoint(&lborder, hit_x, hit_y, &box);
@@ -1222,11 +1242,15 @@ ProcTranslateCoords(ClientPtr client)
                     }
                 }
                 if (shape_hit && wInputShape(pChild)) {
-                    double ix, iy;
-                    XScaleRootToWindowCoords(pChild, (double) rx, (double) ry, &ix, &iy);
+                    double ix = hit_x - cx, iy = hit_y - cy;
+                    if (pChild == src_top) {
+                        ix = src_x + pWin->drawable.x - cx;
+                        iy = src_y + pWin->drawable.y - cy;
+                    }
+                    else if (XScaleIsScaledWindow(pChild))
+                        XScaleRootToWindowCoords(pChild, rx, ry, &ix, &iy);
                     shape_hit = RegionContainsPoint(wInputShape(pChild),
-                                                    (int) llround(ix),
-                                                    (int) llround(iy), &box);
+                                                    llround(ix), llround(iy), &box);
                 }
                 if (shape_hit) {
                     reply.child = pChild->drawable.id;
@@ -1237,13 +1261,13 @@ ProcTranslateCoords(ClientPtr client)
         }
 
         /* adjust to destination coordinates */
-        XScaleRootToWindowCoords(pDst, (double) rx, (double) ry, &dst_x, &dst_y);
-        int final_x = (int) llround(dst_x);
-        int final_y = (int) llround(dst_y);
-        if (!pDst->parent)
-            XScaleScaleClientPoint(client, &final_x, &final_y);
-        reply.dstX = (INT16) final_x;
-        reply.dstY = (INT16) final_y;
+        if (!pDst->parent) {
+            double factor = XScaleClientFactor(client);
+            dst_x *= factor;
+            dst_y *= factor;
+        }
+        reply.dstX = (INT16) llround(dst_x);
+        reply.dstY = (INT16) llround(dst_y);
     }
 
     if (client->swapped) {
@@ -1747,6 +1771,22 @@ SendGraphicsExpose(ClientPtr client, RegionPtr pRgn, XID drawable,
     }
 }
 
+static int
+snapshot_copy_source(DrawablePtr *src, GCPtr gc, int *x, int *y,
+                     int width, int height, PixmapPtr *snapshot)
+{
+    *snapshot = NULL;
+    if (gc->subWindowMode != IncludeInferiors)
+        return Success;
+    int rc = XScaleSnapshotRoot(*src, *x, *y, width, height, snapshot);
+    if (rc == Success && *snapshot) {
+        *src = &(*snapshot)->drawable;
+        *x = min(*x, 0);
+        *y = min(*y, 0);
+    }
+    return rc;
+}
+
 int
 ProcCopyArea(ClientPtr client)
 {
@@ -1774,9 +1814,17 @@ ProcCopyArea(ClientPtr client)
     else
         pSrc = pDst;
 
-    pRgn = (*pGC->ops->CopyArea) (pSrc, pDst, pGC, stuff->srcX, stuff->srcY,
+    PixmapPtr snapshot;
+    int sx = stuff->srcX, sy = stuff->srcY;
+    rc = snapshot_copy_source(&pSrc, pGC, &sx, &sy, stuff->width, stuff->height,
+                              &snapshot);
+    if (rc != Success)
+        return rc;
+    pRgn = (*pGC->ops->CopyArea) (pSrc, pDst, pGC, sx, sy,
                                   stuff->width, stuff->height,
                                   stuff->dstX, stuff->dstY);
+    if (snapshot)
+        dixDestroyPixmap(snapshot, None);
     if (pGC->graphicsExposures) {
         SendGraphicsExpose(client, pRgn, stuff->dstDrawable, X_CopyArea, 0);
         if (pRgn)
@@ -1820,10 +1868,17 @@ ProcCopyPlane(ClientPtr client)
         return BadValue;
     }
 
-    pRgn =
-        (*pGC->ops->CopyPlane) (psrcDraw, pdstDraw, pGC, stuff->srcX,
-                                stuff->srcY, stuff->width, stuff->height,
-                                stuff->dstX, stuff->dstY, stuff->bitPlane);
+    PixmapPtr snapshot;
+    int sx = stuff->srcX, sy = stuff->srcY;
+    rc = snapshot_copy_source(&psrcDraw, pGC, &sx, &sy, stuff->width, stuff->height,
+                              &snapshot);
+    if (rc != Success)
+        return rc;
+    pRgn = (*pGC->ops->CopyPlane) (psrcDraw, pdstDraw, pGC, sx, sy,
+                                   stuff->width, stuff->height,
+                                   stuff->dstX, stuff->dstY, stuff->bitPlane);
+    if (snapshot)
+        dixDestroyPixmap(snapshot, None);
     if (pGC->graphicsExposures) {
         SendGraphicsExpose(client, pRgn, stuff->dstDrawable, X_CopyPlane, 0);
         if (pRgn)
@@ -2243,11 +2298,18 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
         }
     }
 
+    PixmapPtr snapshot = NULL;
     if (pDraw->type == DRAWABLE_WINDOW) {
         pVisibleRegion = &((WindowPtr) pDraw)->borderClip;
-        pDraw->pScreen->SourceValidate(pDraw, x, y, width, height,
-                                       IncludeInferiors);
+        rc = XScaleSnapshotRoot(pDraw, x, y, width, height, &snapshot);
+        if (rc != Success)
+            return rc;
+        if (!snapshot)
+            pDraw->pScreen->SourceValidate(pDraw, x, y, width, height,
+                                           IncludeInferiors);
     }
+    DrawablePtr source = snapshot ? &snapshot->drawable : pDraw;
+    int sx = snapshot ? 0 : x, sy = snapshot ? 0 : y;
 
     x_rpcbuf_t rpcbuf = { .swapped = client->swapped, .err_clear = TRUE };
 
@@ -2261,13 +2323,14 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
 
             char *pBuf = x_rpcbuf_reserve(&rpcbuf, (nlines * widthBytesLine));
             if (!pBuf) {
+                dixDestroyPixmap(snapshot, None);
                 x_rpcbuf_clear(&rpcbuf);
                 return BadAlloc;
             }
 
-            (*pDraw->pScreen->GetImage) (pDraw,
-                                         x,
-                                         y + linesDone,
+            (*pDraw->pScreen->GetImage) (source,
+                                         sx,
+                                         sy + linesDone,
                                          width,
                                          nlines,
                                          format, planemask, (void *) pBuf);
@@ -2290,13 +2353,14 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
 
                     char *pBuf = x_rpcbuf_reserve(&rpcbuf, (nlines * widthBytesLine));
                     if (!pBuf) {
+                        dixDestroyPixmap(snapshot, None);
                         x_rpcbuf_clear(&rpcbuf);
                         return BadAlloc;
                     }
 
-                    (*pDraw->pScreen->GetImage) (pDraw,
-                                                 x,
-                                                 y + linesDone,
+                    (*pDraw->pScreen->GetImage) (source,
+                                                 sx,
+                                                 sy + linesDone,
                                                  width,
                                                  nlines,
                                                  format, plane, (void *) pBuf);
@@ -2313,6 +2377,8 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
         }
     }
 
+    if (snapshot)
+        dixDestroyPixmap(snapshot, None);
     if (client->swapped) {
         swapl(&reply.visual);
     }

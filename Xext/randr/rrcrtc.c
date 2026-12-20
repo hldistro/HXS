@@ -203,7 +203,7 @@ RRCrtcNotify(RRCrtcPtr crtc,
     /*
      * Copy the new list of outputs into the crtc
      */
-    if (numOutputs > 0)
+    if (numOutputs > 0 && outputs != crtc->outputs)
         memcpy(crtc->outputs, outputs, numOutputs * sizeof(RROutputPtr));
 
     /*
@@ -241,17 +241,7 @@ RRCrtcNotify(RRCrtcPtr crtc,
                            &crtc->transform, &crtc->f_transform,
                            &crtc->f_inverse);
     }
-    if (mode) {
-        int phys_w = 0, phys_h = 0;
-        CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
-        CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
-        RRCrtcGetPhysicalScanoutSize(crtc, &phys_w, &phys_h);
-        crtc->logical_w = XScaleUnscaleDim(phys_w, snum, sden);
-        crtc->logical_h = XScaleUnscaleDim(phys_h, snum, sden);
-    } else {
-        crtc->logical_w = 0;
-        crtc->logical_h = 0;
-    }
+    RRCrtcGetScanoutSize(crtc, &crtc->logical_w, &crtc->logical_h);
     return TRUE;
 }
 
@@ -273,8 +263,8 @@ RRDeliverCrtcEvent(ClientPtr client, WindowPtr pWin, RRCrtcPtr crtc)
         .rotation = crtc->rotation,
         .x = mode ? crtc->x : 0,
         .y = mode ? crtc->y : 0,
-        .width = mode ? mode->mode.width : 0,
-        .height = mode ? mode->mode.height : 0
+        .width = mode ? crtc->logical_w : 0,
+        .height = mode ? crtc->logical_h : 0
     };
     WriteEventsToClient(client, 1, (xEvent *) &ce);
 }
@@ -309,19 +299,20 @@ cursor_bounds(RRCrtcPtr crtc, int *left, int *right, int *top, int *bottom)
     if (pScrPriv->rrGetPanning)
 	pScrPriv->rrGetPanning(crtc->pScreen, crtc, NULL, &bounds, NULL);
 
-    if (bounds.y2 <= bounds.y1 || bounds.x2 <= bounds.x1) {
-	bounds.x1 = 0;
-	bounds.y1 = 0;
-	bounds.x2 = crtc->mode->mode.width;
-	bounds.y2 = crtc->mode->mode.height;
-    }
-
+    Bool panning = bounds.y2 > bounds.y1 && bounds.x2 > bounds.x1;
+    if (!panning)
+        bounds = (BoxRec) { 0, 0, crtc->mode->mode.width, crtc->mode->mode.height };
     pixman_f_transform_bounds(&crtc->f_transform, &bounds);
 
     *left = bounds.x1;
-    *right = bounds.x2;
     *top = bounds.y1;
-    *bottom = bounds.y2;
+    if (!panning && crtc->scale_num != crtc->scale_den) {
+        *right = *left + crtc->logical_w;
+        *bottom = *top + crtc->logical_h;
+    } else {
+        *right = bounds.x2;
+        *bottom = bounds.y2;
+    }
 
     return TRUE;
 }
@@ -363,7 +354,7 @@ mark_crtcs(rrScrPrivPtr pScrPriv, int *reachable, int cur)
     }
 }
 
-static void
+void
 RRComputeContiguity(ScreenPtr pScreen)
 {
     rrScrPriv(pScreen);
@@ -797,7 +788,7 @@ RRCrtcSet(RRCrtcPtr crtc,
         crtc->y == y &&
         crtc->rotation == rotation &&
         crtc->numOutputs == numOutputs &&
-        !memcmp(crtc->outputs, outputs, numOutputs * sizeof(RROutputPtr)) &&
+        (!numOutputs || !memcmp(crtc->outputs, outputs, numOutputs * sizeof(RROutputPtr))) &&
         !RRCrtcPendingProperties(crtc) && !RRCrtcPendingTransform(crtc) &&
         !crtcChanged) {
         recompute = FALSE;
@@ -867,7 +858,7 @@ RRCrtcSet(RRCrtcPtr crtc,
             }
         }
         if (ret) {
-
+            XScaleRefreshCrtcScale(crtc);
             RRTellChanged(pScreen);
 
             for (o = 0; o < numOutputs; o++)

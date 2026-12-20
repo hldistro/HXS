@@ -50,6 +50,7 @@
 #include "Xext/panoramiX/panoramiX_priv.h"
 #include "Xext/panoramiX/panoramiXsrv.h"
 #include "handlers.h"
+#include "include/xscale_priv.h"
 
 #include "inputstr.h"           /* DeviceIntPtr      */
 #include "windowstr.h"          /* window structure  */
@@ -116,11 +117,12 @@ ProcXIQueryPointer(ClientPtr client)
 
     pSprite = pDev->spriteInfo->sprite;
 
+    double factor = XScaleClientFactor(client);
     xXIQueryPointerReply reply = {
         .RepType = X_XIQueryPointer,
         .root = (InputDevCurrentRootWindow(pDev))->drawable.id,
-        .root_x = double_to_fp1616(pSprite->hot.x),
-        .root_y = double_to_fp1616(pSprite->hot.y),
+        .root_x = double_to_fp1616(pSprite->hot.x * factor),
+        .root_y = double_to_fp1616(pSprite->hot.y * factor),
     };
 
     if (kbd) {
@@ -155,8 +157,15 @@ ProcXIQueryPointer(ClientPtr client)
 
     if (pSprite->hot.pScreen == pWin->drawable.pScreen) {
         reply.same_screen = xTrue;
-        reply.win_x = double_to_fp1616(pSprite->hot.x - pWin->drawable.x);
-        reply.win_y = double_to_fp1616(pSprite->hot.y - pWin->drawable.y);
+        if (!pWin->parent) {
+            reply.win_x = reply.root_x;
+            reply.win_y = reply.root_y;
+        } else {
+            double wx, wy;
+            XScaleRootToWindowCoords(pWin, pSprite->hot.x, pSprite->hot.y, &wx, &wy);
+            reply.win_x = double_to_fp1616(wx);
+            reply.win_y = double_to_fp1616(wy);
+        }
         for (t = pSprite->win; t; t = t->parent)
             if (t->parent == pWin) {
                 reply.child = t->drawable.id;

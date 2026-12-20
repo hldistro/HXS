@@ -856,7 +856,8 @@ CheckVirtualMotion(DeviceIntPtr pDev, QdEventPtr qe, WindowPtr pWin)
             }
         }
 
-        lims = *RegionExtents(&pWin->borderSize);
+        RegionPtr border = XScaleConfinementRegion(pWin);
+        lims = *RegionExtents(border);
         if (pSprite->hot.x < lims.x1)
             pSprite->hot.x = lims.x1;
         else if (pSprite->hot.x >= lims.x2)
@@ -875,8 +876,8 @@ CheckVirtualMotion(DeviceIntPtr pDev, QdEventPtr qe, WindowPtr pWin)
         else
 #endif /* XINERAMA */
         {
-            if (wBoundingShape(pWin))
-                reg = &pWin->borderSize;
+            if (RegionNumRects(border) > 1)
+                reg = border;
         }
 
         if (reg)
@@ -911,9 +912,9 @@ ConfineCursorToWindow(DeviceIntPtr pDev, WindowPtr pWin, Bool generateEvents,
             return;
         }
 #endif /* XINERAMA */
-        pSprite->hotLimits = *RegionExtents(&pWin->borderSize);
-        pSprite->hotShape = wBoundingShape(pWin) ? &pWin->borderSize
-            : NullRegion;
+        RegionPtr border = XScaleConfinementRegion(pWin);
+        pSprite->hotLimits = *RegionExtents(border);
+        pSprite->hotShape = RegionNumRects(border) > 1 ? border : NullRegion;
         CheckPhysLimits(pDev, pSprite->current, generateEvents,
                         confineToScreen, pWin->drawable.pScreen);
 
@@ -3705,9 +3706,9 @@ ProcWarpPointer(ClientPtr client)
             sx < stuff->srcX ||
             sy < stuff->srcY ||
             (stuff->srcWidth != 0 &&
-             stuff->srcX + (int) stuff->srcWidth < sx) ||
+             stuff->srcX + (int) stuff->srcWidth <= sx) ||
             (stuff->srcHeight != 0 &&
-             stuff->srcY + (int) stuff->srcHeight < sy) ||
+             stuff->srcY + (int) stuff->srcHeight <= sy) ||
             (source->parent && !PointInWindowIsVisible(source, x, y)))
             return Success;
     }
@@ -3764,7 +3765,7 @@ ProcWarpPointer(ClientPtr client)
 static Bool
 BorderSizeNotEmpty(DeviceIntPtr pDev, WindowPtr pWin)
 {
-    if (RegionNotEmpty(&pWin->borderSize))
+    if (RegionNotEmpty(XScaleConfinementRegion(pWin)))
         return TRUE;
 
 #ifdef XINERAMA
@@ -6086,7 +6087,7 @@ WriteEventsToClient(ClientPtr pClient, int count, xEvent *events)
 #ifdef XINERAMA
     xEvent eventCopy;
 #endif /* XINERAMA */
-    char xscaleEventBuf[256];
+    xEvent xscaleEventBuf[8];
     int eventlength = sizeof(xEvent);
 
     if (dispatchException & DE_DROP_EVENTS)
@@ -6137,7 +6138,7 @@ WriteEventsToClient(ClientPtr pClient, int count, xEvent *events)
 
     if (count == 1) {
         const xEvent *adjusted = events;
-        XScaleAdjustDeliveredEvent(pClient, events, (xEvent *) xscaleEventBuf,
+        XScaleAdjustDeliveredEvent(pClient, events, xscaleEventBuf,
                                    sizeof(xscaleEventBuf), &adjusted);
         events = (xEvent *) adjusted;
     }

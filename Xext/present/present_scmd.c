@@ -59,6 +59,46 @@ present_flip_pending_pixmap(ScreenPtr screen)
     return screen_priv->flip_pending->pixmap;
 }
 
+/* A redirected fullscreen window can cover one output while the server
+ * continues to composite the rest of the desktop. */
+static Bool
+present_matches_output(WindowPtr win, RRCrtcPtr crtc)
+{
+    ScreenPtr screen = win->drawable.pScreen;
+    CARD16 wn, wd, cn, cd;
+    BoxRec output;
+    int x, y, w, h, pw, ph;
+
+    if (!crtc || !crtc->mode || crtc->pScreen != screen || !win->viewable ||
+        !XScaleBypassRootComposite(screen) || XScaleHasExternalCompositor(screen) ||
+        win->redirectDraw != RedirectDrawAutomatic || !XScaleIsTopLevelWindow(win) ||
+        wBorderWidth(win) || wBoundingShape(win) ||
+        !RegionEqual(&win->clipList, &win->winSize))
+        return FALSE;
+
+    XScaleGetCrtcLogicalRect(crtc, &output);
+    XScaleGetWindowLogicalRect(win, &x, &y, &w, &h);
+    XScaleGetWindowScale(win, &wn, &wd);
+    XScaleGetCrtcScale(crtc, &cn, &cd);
+    RRCrtcGetPhysicalScanoutSize(crtc, &pw, &ph);
+    if ((uint32_t) wn * cd != (uint32_t) cn * wd ||
+        x != output.x1 || y != output.y1 ||
+        w != output.x2 - output.x1 || h != output.y2 - output.y1 ||
+        win->drawable.width != pw || win->drawable.height != ph)
+        return FALSE;
+
+    for (WindowPtr sibling = win->prevSib; sibling; sibling = sibling->prevSib) {
+        BoxRec box;
+        if (!sibling->viewable || sibling->drawable.class == InputOnly)
+            continue;
+        XScaleGetLogicalBorderExtent(sibling, &box);
+        if (box.x1 < output.x2 && box.x2 > output.x1 &&
+            box.y1 < output.y2 && box.y2 > output.y1)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static Bool
 present_check_flip(RRCrtcPtr            crtc,
                    WindowPtr            window,
@@ -117,61 +157,26 @@ present_check_flip(RRCrtcPtr            crtc,
 
     /* Make sure the window hasn't been redirected with Composite */
     window_pixmap = screen->GetWindowPixmap(window);
-    Bool xscale_redirect_flip = FALSE;
-    if (window_pixmap != screen->GetScreenPixmap(screen) &&
-        window_pixmap != screen_priv->flip_pixmap &&
-        window_pixmap != present_flip_pending_pixmap(screen)) {
-        if (!XScaleBypassRootComposite(screen) ||
-            XScaleHasExternalCompositor(screen) ||
-            window->redirectDraw != RedirectDrawAutomatic ||
-            !XScaleIsTopLevelWindow(window) ||
-            wBoundingShape(window))
+    if (window->redirectDraw != RedirectDrawNone && XScaleBypassRootComposite(screen)) {
+        if (!present_matches_output(window, crtc) || x_off || y_off ||
+            window->drawable.width != pixmap->drawable.width ||
+            window->drawable.height != pixmap->drawable.height ||
+            (screen_priv->flip_crtc && screen_priv->flip_crtc != crtc))
             return FALSE;
-        xscale_redirect_flip = TRUE;
-    }
-
-    if (xscale_redirect_flip) {
-        BoxRec cbox;
-        int lx = 0, ly = 0, lw = 0, lh = 0;
-        int phys_w = 0, phys_h = 0;
-        CARD16 wnum = 1, wden = 1, cnum = 1, cden = 1;
-
-        XScaleGetCrtcLogicalRect(crtc, &cbox);
-        XScaleGetWindowLogicalRect(window, &lx, &ly, &lw, &lh);
-        XScaleGetWindowScale(window, &wnum, &wden);
-        XScaleGetCrtcScale(crtc, &cnum, &cden);
-        RRCrtcGetPhysicalScanoutSize(crtc, &phys_w, &phys_h);
-
-        if ((uint32_t) wnum * cden != (uint32_t) cnum * wden)
-            return FALSE;
-        if (lx != cbox.x1 || ly != cbox.y1 ||
-            lw != (cbox.x2 - cbox.x1) || lh != (cbox.y2 - cbox.y1))
-            return FALSE;
-        if (pixmap->drawable.width != phys_w || pixmap->drawable.height != phys_h)
-            return FALSE;
-
-        /* Ensure no sibling window above overlaps this CRTC */
-        for (WindowPtr pSib = root->firstChild; pSib && pSib != window; pSib = pSib->nextSib) {
-            int sx = 0, sy = 0, sw = 0, sh = 0;
-            if (!pSib->viewable || pSib->drawable.class == InputOnly)
-                continue;
-            XScaleGetWindowLogicalRect(pSib, &sx, &sy, &sw, &sh);
-            if (sx < cbox.x2 && (sx + sw) > cbox.x1 &&
-                sy < cbox.y2 && (sy + sh) > cbox.y1)
+        /* A new client pixmap has origin (0,0), even on a secondary CRTC.
+         * The valid region is likewise in pixmap coordinates. */
+        if (valid) {
+            BoxPtr box = RegionExtents(valid);
+            if (RegionNumRects(valid) != 1 || box->x1 || box->y1 ||
+                box->x2 != pixmap->drawable.width || box->y2 != pixmap->drawable.height)
                 return FALSE;
         }
-
-        if (x_off || y_off)
-            return FALSE;
-        if (valid && !RegionEqual(valid, &window->winSize))
-            return FALSE;
-        if (window->drawable.x != crtc->x || window->drawable.y != crtc->y ||
-            window->drawable.x != pixmap->screen_x ||
-            window->drawable.y != pixmap->screen_y ||
-            window->drawable.width != pixmap->drawable.width ||
-            window->drawable.height != pixmap->drawable.height)
-            return FALSE;
     } else {
+        if (window_pixmap != screen->GetScreenPixmap(screen) &&
+            window_pixmap != screen_priv->flip_pixmap &&
+            window_pixmap != present_flip_pending_pixmap(screen))
+            return FALSE;
+
         /* Check for full-screen window */
         if (!RegionEqual(&window->clipList, &root->winSize)) {
             return FALSE;
@@ -312,6 +317,50 @@ present_flip(RRCrtcPtr crtc,
     return (*screen_priv->info->flip) (crtc, event_id, target_msc, pixmap, sync_flip);
 }
 
+/* SetWindowPixmap only changes a pointer. Keep the original Composite
+ * backing until unflip and give Composite its own reference to the scanout
+ * pixmap, independent of the Present queue and the client's XID. */
+static void
+present_install_redirect(present_screen_priv_ptr priv, WindowPtr win, PixmapPtr pixmap)
+{
+    ScreenPtr screen = win->drawable.pScreen;
+    PixmapPtr old = screen->GetWindowPixmap(win);
+
+    if (old == pixmap)
+        return;
+    pixmap->refcnt++;
+    pixmap->screen_x = win->drawable.x;
+    pixmap->screen_y = win->drawable.y;
+    present_set_tree_pixmap(win, old, pixmap);
+    if (priv->redirect_backing)
+        dixDestroyPixmap(old, 0);
+    else
+        priv->redirect_backing = old;
+}
+
+static void
+present_restore_redirect(present_screen_priv_ptr priv, WindowPtr win, PixmapPtr pixmap)
+{
+    PixmapPtr backing = priv->redirect_backing;
+
+    if (!backing)
+        return;
+    priv->redirect_backing = NULL;
+    if (!win || win->redirectDraw == RedirectDrawNone ||
+        win->drawable.pScreen->GetWindowPixmap(win) != pixmap) {
+        /* A resize or unredirect has already replaced the scanout pixmap. */
+        dixDestroyPixmap(backing, 0);
+        return;
+    }
+
+    backing->screen_x = win->drawable.x;
+    backing->screen_y = win->drawable.y;
+    present_copy_region(&backing->drawable, pixmap, NULL, 0, 0);
+    present_set_tree_pixmap(win, pixmap, backing);
+    dixDestroyPixmap(pixmap, 0);
+    XScaleReportWindowLogicalRect(win);
+}
+
 static void
 present_unflip(ScreenPtr screen)
 {
@@ -391,14 +440,22 @@ present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc)
                  *  1) Restore previous flip window pixmap
                  *  2) Set current flip window pixmap to the new pixmap
                  */
-                if (screen_priv->flip_window && screen_priv->flip_window != window)
-                    present_set_tree_pixmap(screen_priv->flip_window,
-                                            screen_priv->flip_pixmap,
-                                            (*screen->GetScreenPixmap)(screen));
-                present_set_tree_pixmap(vblank->window, NULL, vblank->pixmap);
-                if (!XScaleBypassRootComposite(screen) ||
-                    vblank->window->redirectDraw == RedirectDrawNone)
+                if (screen_priv->flip_window && screen_priv->flip_window != window) {
+                    if (screen_priv->redirect_backing)
+                        present_restore_redirect(screen_priv, screen_priv->flip_window,
+                                                 screen_priv->flip_pixmap);
+                    else
+                        present_set_tree_pixmap(screen_priv->flip_window,
+                                                screen_priv->flip_pixmap,
+                                                screen->GetScreenPixmap(screen));
+                }
+                if (XScaleBypassRootComposite(screen) &&
+                    vblank->window->redirectDraw == RedirectDrawAutomatic)
+                    present_install_redirect(screen_priv, vblank->window, vblank->pixmap);
+                else {
+                    present_set_tree_pixmap(vblank->window, NULL, vblank->pixmap);
                     present_set_tree_pixmap(screen->root, NULL, vblank->pixmap);
+                }
 
                 /* Report update region as damaged
                  */
@@ -570,40 +627,18 @@ present_restore_screen_pixmap(ScreenPtr screen)
 
     assert (flip_pixmap);
 
-    /* Update the screen pixmap with the current flip pixmap contents
-     * Only do this the first time for a particular unflip operation, or
-     * we'll probably scribble over other windows
-     */
-    if (screen->root && screen->GetWindowPixmap(screen->root) == flip_pixmap)
-        present_copy_region(&screen_pixmap->drawable, flip_pixmap, NULL, 0, 0);
-
-    /* Switch back to using the screen pixmap now to avoid
-     * 2D applications drawing to the wrong pixmap.
-     */
-    if (flip_window) {
-        if (XScaleBypassRootComposite(screen) &&
-            flip_window->redirectDraw != RedirectDrawNone) {
-            int bw = wBorderWidth(flip_window);
-            PixmapPtr new_px = (*screen->CreatePixmap)(screen,
-                                                       flip_window->drawable.width + (bw << 1),
-                                                       flip_window->drawable.height + (bw << 1),
-                                                       flip_window->drawable.depth,
-                                                       CREATE_PIXMAP_USAGE_BACKING_PIXMAP);
-            if (new_px) {
-                new_px->screen_x = flip_window->drawable.x - bw;
-                new_px->screen_y = flip_window->drawable.y - bw;
-                present_copy_region(&new_px->drawable, flip_pixmap, NULL, 0, 0);
-                present_set_tree_pixmap(flip_window, flip_pixmap, new_px);
-                dixDestroyPixmap(new_px, 0);
-            } else {
-                present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
-            }
-        } else {
-            present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
-        }
+    if (screen_priv->redirect_backing) {
+        present_restore_redirect(screen_priv, flip_window, flip_pixmap);
+        return;
     }
-    if (screen->root && (!flip_window || flip_window->redirectDraw == RedirectDrawNone))
-        present_set_tree_pixmap(screen->root, NULL, screen_pixmap);
+
+    /* Only restore the root if it is actually scanning out this pixmap. */
+    if (screen->root && screen->GetWindowPixmap(screen->root) == flip_pixmap) {
+        present_copy_region(&screen_pixmap->drawable, flip_pixmap, NULL, 0, 0);
+        if (flip_window)
+            present_set_tree_pixmap(flip_window, flip_pixmap, screen_pixmap);
+        present_set_tree_pixmap(screen->root, flip_pixmap, screen_pixmap);
+    }
 }
 
 void
@@ -771,6 +806,10 @@ present_scmd_can_window_flip(WindowPtr window)
     /* Check to see if the driver supports flips at all */
     if (!screen_priv->info->flip)
         return FALSE;
+
+    if (window->redirectDraw != RedirectDrawNone && XScaleBypassRootComposite(screen))
+        return screen_priv->info->get_crtc &&
+               present_matches_output(window, screen_priv->info->get_crtc(window));
 
     /* Make sure the window hasn't been redirected with Composite */
     window_pixmap = screen->GetWindowPixmap(window);
@@ -1027,6 +1066,9 @@ present_scmd_flip_destroy(ScreenPtr screen)
     /* Reset window pixmaps back to the screen pixmap */
     if (screen_priv->flip_pending)
         present_set_abort_flip(screen);
+
+    if (screen_priv->redirect_backing)
+        present_restore_redirect(screen_priv, screen_priv->flip_window, screen_priv->flip_pixmap);
 
     /* Drop reference to any pending flip or unflip pixmaps. */
     present_flip_idle(screen);

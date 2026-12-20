@@ -32,6 +32,7 @@
 
 #include "dix/screen_hooks_priv.h"
 #include "dix/screenint_priv.h"
+#include "include/xscale_priv.h"
 #include "miext/extinit_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 #include "Xext/randr/rrdispatch_priv.h"
@@ -434,7 +435,8 @@ RRTellChanged(ScreenPtr pScreen)
     }
 
     /* If there's no root window yet, can't send events */
-    if (!primary->root)
+    ScaleScreenPtr scale = XScaleGetScreenPriv(primary);
+    if (!primary->root || (scale && scale->layout_changing))
         return;
 
     xorg_list_for_each_entry(iter, &primary->secondary_list, secondary_head) {
@@ -479,9 +481,10 @@ RRTellChanged(ScreenPtr pScreen)
         }
 
         if (primarysp->layoutChanged) {
-            pScrPriv->layoutChanged = FALSE;
+            primarysp->layoutChanged = FALSE;
             RRPointerScreenConfigured(primary);
             RRSendConfigNotify(primary);
+            XScaleRecomputeAllWindows(primary);
         }
     }
 }

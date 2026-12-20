@@ -182,6 +182,7 @@ Bool RRCrtcExists(ScreenPtr pScreen, RRCrtcPtr findCrtc);
  */
 void RRDeliverCrtcEvent(ClientPtr pClient, WindowPtr pWin, RRCrtcPtr crtc);
 void RRCrtcChanged(RRCrtcPtr crtc, Bool layoutChanged);
+void RRComputeContiguity(ScreenPtr pScreen);
 
 /*
  * Destroy a Crtc at shutdown

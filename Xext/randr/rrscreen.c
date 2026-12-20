@@ -26,6 +26,7 @@
 #include "dix/dix_priv.h"
 #include "dix/request_priv.h"
 #include "dix/server_priv.h"
+#include "include/xscale_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 #include "Xext/randr/rrdispatch_priv.h"
 
@@ -94,6 +95,11 @@ void
 RRScreenSizeNotify(ScreenPtr pScreen)
 {
     rrScrPriv(pScreen);
+    ScaleScreenPtr scale = XScaleGetScreenPriv(pScreen);
+    /* A resize can be an intermediate step while moving neighbouring
+     * outputs. Publish the final size once the driver has committed it. */
+    if (scale && scale->layout_changing)
+        return;
     /*
      * Deliver ConfigureNotify events when root changes
      * pixel size
@@ -111,11 +117,16 @@ RRScreenSizeNotify(ScreenPtr pScreen)
     RRSetChanged(pScreen);
 /*    pScrPriv->sizeChanged = TRUE; */
 
+    /* RRTellChanged already updates the pointer and delivers ConfigureNotify
+     * for a layout change on the primary screen. */
+    Bool layout = !pScreen->isGPU && pScrPriv->layoutChanged;
     RRTellChanged(pScreen);
-    RRSendConfigNotify(pScreen);
+    if (!layout)
+        RRSendConfigNotify(pScreen);
     dixInitConnectionBlock();
 
-    RRPointerScreenConfigured(pScreen);
+    if (!layout)
+        RRPointerScreenConfigured(pScreen);
     /*
      * Fix pointer bounds and location
      */
@@ -234,8 +245,12 @@ ProcRRSetScreenSize(ClientPtr client)
                 mode->mode.height
             };
             pixman_f_transform_bounds(&crtc->f_transform, &display_box);
-
-            if (display_box.x2 > stuff->width || display_box.y2 > stuff->height)
+            int right = display_box.x2, bottom = display_box.y2;
+            if (crtc->scale_num != crtc->scale_den) {
+                right = display_box.x1 + crtc->logical_w;
+                bottom = display_box.y1 + crtc->logical_h;
+            }
+            if (right > stuff->width || bottom > stuff->height)
                 return BadMatch;
         }
     }

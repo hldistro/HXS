@@ -778,9 +778,7 @@ miSpriteTrace(SpritePtr pSprite, int x, int y)
         CARD16 wnum = 1, wden = 1;
 
         if (is_scaled_top) {
-            XScaleGetWindowLogicalRect(pWin, &wx, &wy, &ww, &wh);
-            wx += bw;
-            wy += bw;
+            XScaleGetWindowLogicalRect(pWin, NULL, NULL, &ww, &wh);
             XScaleGetWindowScale(pWin, &wnum, &wden);
         }
 

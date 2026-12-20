@@ -178,6 +178,7 @@ struct present_screen_priv {
     WindowPtr                   flip_window;
     uint32_t                    flip_serial;
     PixmapPtr                   flip_pixmap;
+    PixmapPtr                   redirect_backing;
     present_fence_ptr           flip_idle_fence;
     Bool                        flip_sync;
 #ifdef DRI3

@@ -54,7 +54,6 @@
 #include "os/osdep.h"
 
 #include "compint.h"
-#include "compositeext_intern.h"
 #include "compositeext.h"
 #include "compositeext_intern.h"
 
@@ -309,19 +308,24 @@ static bool compAddAlternateVisuals(ScreenPtr pScreen, CompScreenPtr cs)
 }
 
 static Bool
-comp_enable_auto_redirect(ScreenPtr pScreen)
+comp_enable_auto_redirect(ScreenPtr pScreen, Bool enable)
 {
     if (!pScreen || !pScreen->root || !GetCompScreen(pScreen))
         return FALSE;
+    if (!enable) {
+        compPaintChildrenToWindow(pScreen->root);
+        return compUnredirectSubwindows(serverClient, pScreen->root,
+                                        CompositeRedirectAutomatic) == Success;
+    }
     return compRedirectSubwindows(serverClient, pScreen->root,
                                   CompositeRedirectAutomatic) == Success;
 }
 
 static void
-comp_xscale_post_init(CallbackListPtr *pcbl, void *unused, void *call_data)
+comp_xscale_post_init(CallbackListPtr *pcbl, void *closure, void *call_data)
 {
     ScreenPtr pScreen = call_data;
-    if (!pScreen || !GetCompScreen(pScreen))
+    if (pScreen != closure || !GetCompScreen(pScreen))
         return;
     XScaleRegisterCompositeHook(pScreen, comp_enable_auto_redirect);
 }
@@ -406,7 +410,7 @@ bool compScreenInit(ScreenPtr pScreen)
     dixSetPrivate(&pScreen->devPrivates, CompScreenPrivateKey, cs);
 
     RegisterRealChildHeadProc(CompositeRealChildHead);
-    AddCallback(&PostInitRootWindowCallback, comp_xscale_post_init, NULL);
+    AddCallback(&PostInitRootWindowCallback, comp_xscale_post_init, pScreen);
 
     return TRUE;
 }

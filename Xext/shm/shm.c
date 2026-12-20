@@ -51,6 +51,7 @@ in this Software without prior written authorization from The Open Group.
 #include "dix/window_priv.h"
 #include "include/misc.h"
 #include "include/shmint.h"
+#include "include/xscale_priv.h"
 #include "miext/extinit_priv.h"
 #include "os/auth.h"
 #include "os/busfault.h"
@@ -612,11 +613,7 @@ ShmGetImage(ClientPtr client, xShmGetImageReq *stuff)
                wBorderWidth((WindowPtr) pDraw) + (int) pDraw->height)
             return BadMatch;
         visual = wVisual(((WindowPtr) pDraw));
-        if (pDraw->type == DRAWABLE_WINDOW)
-            pVisibleRegion = &((WindowPtr) pDraw)->borderClip;
-        pDraw->pScreen->SourceValidate(pDraw, stuff->x, stuff->y,
-                                       stuff->width, stuff->height,
-                                       IncludeInferiors);
+        pVisibleRegion = &((WindowPtr) pDraw)->borderClip;
     }
     else {
         if (stuff->x < 0 ||
@@ -638,11 +635,22 @@ ShmGetImage(ClientPtr client, xShmGetImageReq *stuff)
 
     VERIFY_SHMSIZE(shmdesc, stuff->offset, length, client);
 
+    PixmapPtr snapshot = NULL;
+    if (pDraw->type == DRAWABLE_WINDOW && length) {
+        X_CALL_CHECK_ERR(XScaleSnapshotRoot(pDraw, stuff->x, stuff->y,
+                                            stuff->width, stuff->height, &snapshot));
+        if (!snapshot)
+            pDraw->pScreen->SourceValidate(pDraw, stuff->x, stuff->y,
+                                           stuff->width, stuff->height,
+                                           IncludeInferiors);
+    }
+    DrawablePtr source = snapshot ? &snapshot->drawable : pDraw;
+    int sx = snapshot ? 0 : stuff->x, sy = snapshot ? 0 : stuff->y;
     if (length == 0) {
         /* nothing to do */
     }
     else if (stuff->format == ZPixmap) {
-        (*pDraw->pScreen->GetImage) (pDraw, stuff->x, stuff->y,
+        (*pDraw->pScreen->GetImage) (source, sx, sy,
                                      stuff->width, stuff->height,
                                      stuff->format, stuff->planeMask,
                                      shmdesc->addr + stuff->offset);
@@ -656,8 +664,8 @@ ShmGetImage(ClientPtr client, xShmGetImageReq *stuff)
         long len2 = stuff->offset;
         for (; plane; plane >>= 1) {
             if (stuff->planeMask & plane) {
-                (*pDraw->pScreen->GetImage) (pDraw,
-                                             stuff->x, stuff->y,
+                (*pDraw->pScreen->GetImage) (source,
+                                             sx, sy,
                                              stuff->width, stuff->height,
                                              stuff->format, plane,
                                              shmdesc->addr + len2);
@@ -671,6 +679,8 @@ ShmGetImage(ClientPtr client, xShmGetImageReq *stuff)
         }
     }
 
+    if (snapshot)
+        dixDestroyPixmap(snapshot, None);
     xShmGetImageReply reply = {
         .depth = pDraw->depth,
         .size = length,

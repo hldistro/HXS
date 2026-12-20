@@ -1,4 +1,10 @@
-# XLibre Xserver
+# HXS — Humanized X Server
+
+HXS is a fork of [XLibre](https://github.com/X11Libre/xserver) developed for HLD and the XDE desktop environment.
+
+The project aims to remove support that HLD and XDE do not need, add per-monitor scaling, and address issues with monitors running at different refresh rates. Per-monitor scaling is under development; its current implementation and limitations are described in [XScale](doc/XScale.md).
+
+## About XLibre
 
 [![GetMerged Scorecard](https://getmerged.abhishekco.de/api/badge/X11Libre/xserver)](https://getmerged.abhishekco.de/X11Libre/xserver)
 

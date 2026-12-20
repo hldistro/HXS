@@ -31,6 +31,7 @@
 #include "dix/dix_priv.h"
 #include "dix/screen_hooks_priv.h"
 #include "include/xscale_priv.h"
+#include "miext/extinit_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 
 #include "edid_priv.h"
@@ -614,43 +615,58 @@ static const char *direction[4] = {
     "right"
 };
 
+/* Physical dimensions are available only after probing the output. */
 static void
-xf86OutputParseScale(xf86OutputPtr output)
+xf86OutputScale(xf86OutputPtr output, DisplayModePtr mode, Rotation rotation,
+                CARD16 *num, CARD16 *den)
 {
-    const char *scale_str;
-    unsigned int num = 0, den = 0;
-
-    output->initial_scale_num = 1;
-    output->initial_scale_den = 1;
-
-    scale_str = xf86GetOptValString(output->options, OPTION_SCALE);
-    if (!scale_str || !*scale_str)
+    *num = *den = 1;
+#ifdef CONFIG_XSCALE
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(output->scrn);
+    if (!mode || !config->xscale_scanout || noXScaleExtension ||
+        noRRExtension || noCompositeExtension || noRenderExtension ||
+        noDamageExtension || rotation != RR_Rotate_0)
         return;
 
-    if (sscanf(scale_str, "%u/%u", &num, &den) == 2 && num > 0 && den > 0) {
-        if ((uint64_t) num * 4 >= den && num <= (uint64_t) den * 8) {
-            output->initial_scale_num = (CARD16) num;
-            output->initial_scale_den = (CARD16) den;
-        }
-        return;
+    const char *value = xf86GetOptValString(output->options, OPTION_SCALE);
+    if (value && *value && strcasecmp(value, "auto")) {
+        if (!XScaleParseScale(value, num, den))
+            xf86DrvMsg(output->scrn->scrnIndex, X_WARNING,
+                       "Output %s has invalid Scale '%s', using 1/1\n",
+                       output->name, value);
+    } else if (!output->tile_info.group_id) {
+        XScaleChooseScale(mode->HDisplay, mode->VDisplay,
+                          output->mm_width, output->mm_height, num, den);
     }
+#endif
+}
 
-    char *endptr = NULL;
-    double val = strtod(scale_str, &endptr);
-    if (endptr != scale_str && val >= 0.25 && val <= 8.0) {
-        num = (unsigned int) (val * 100.0 + 0.5);
-        den = 100;
-        if (num > 0) {
-            unsigned int a = num, b = den;
-            while (b) {
-                unsigned int t = a % b;
-                a = b;
-                b = t;
-            }
-            output->initial_scale_num = (CARD16) (num / a);
-            output->initial_scale_den = (CARD16) (den / a);
-        }
-    }
+static void
+xf86OutputInitialScale(xf86OutputPtr output, DisplayModePtr mode)
+{
+    xf86OutputScale(output, mode, output->initial_rotation,
+                    &output->initial_scale_num, &output->initial_scale_den);
+}
+
+void
+xf86ChooseCrtcScale(RRCrtcPtr rr, CARD16 *num, CARD16 *den)
+{
+    xf86CrtcPtr crtc = rr->devPrivate;
+
+    /* Cloned outputs share one scanout. Use the first output's policy. */
+    *num = *den = 1;
+    if (!crtc || crtc->transformPresent || !rr->numOutputs ||
+        !rr->outputs[0]->devPrivate)
+        return;
+    xf86OutputScale(rr->outputs[0]->devPrivate, &crtc->mode, crtc->rotation,
+                    num, den);
+}
+
+static int
+xf86OutputLogicalWidth(xf86OutputPtr output, DisplayModePtr mode)
+{
+    return XScaleUnscaleDim(xf86ModeWidth(mode, output->initial_rotation),
+                            output->initial_scale_num, output->initial_scale_den);
 }
 
 static Rotation
@@ -709,7 +725,6 @@ xf86OutputCreate(ScrnInfoPtr scrn,
             free(output);
             return FALSE;
         }
-        xf86OutputParseScale(output);
     }
 
     if (xf86_config->output)
@@ -1055,6 +1070,8 @@ xf86PickCrtcs(ScrnInfoPtr scrn,
              * see if they can be cloned
              */
             if (xf86ModesEqual(modes[o], modes[n]) &&
+                config->output[o]->initial_scale_num == output->initial_scale_num &&
+                config->output[o]->initial_scale_den == output->initial_scale_den &&
                 config->output[o]->initial_rotation ==
                 config->output[n]->initial_rotation &&
                 config->output[o]->initial_x == config->output[n]->initial_x &&
@@ -2232,7 +2249,8 @@ xf86TargetRightOf(ScrnInfoPtr scrn, xf86CrtcConfigPtr config,
         if (!mode)
             return FALSE;
 
-        w += mode->HDisplay;
+        xf86OutputInitialScale(config->output[o], mode);
+        w += xf86OutputLogicalWidth(config->output[o], mode);
     }
 
     if (w > width)
@@ -2254,7 +2272,7 @@ xf86TargetRightOf(ScrnInfoPtr scrn, xf86CrtcConfigPtr config,
         }
 
         config->output[o]->initial_x = w;
-        w += mode->HDisplay;
+        w += xf86OutputLogicalWidth(config->output[o], mode);
 
         configured_outputs |= (1 << o);
         modes[o] = mode;
@@ -2297,8 +2315,11 @@ xf86TargetRightOf(ScrnInfoPtr scrn, xf86CrtcConfigPtr config,
                         config->output[ot]->initial_y = cur_y;
 
                         if (vt == 0)
-                            add_x = this_tile->tile_h_size;
-                        cur_y += this_tile->tile_v_size;
+                            add_x = xf86OutputLogicalWidth(config->output[ot], mode);
+                        cur_y += XScaleUnscaleDim(
+                            xf86ModeHeight(mode, config->output[ot]->initial_rotation),
+                            config->output[ot]->initial_scale_num,
+                            config->output[ot]->initial_scale_den);
                         configured_outputs |= (1 << ot);
                         modes[ot] = mode;
                     }
@@ -2584,6 +2605,7 @@ xf86InitialConfiguration(ScrnInfoPtr scrn, Bool canGrow)
     int no_output_width, no_output_height;
     int i = scrn->scrnIndex;
     bool have_outputs = TRUE;
+    bool spanning = FALSE;
     bool ret;
     bool success = FALSE;
 
@@ -2624,8 +2646,10 @@ xf86InitialConfiguration(ScrnInfoPtr scrn, Bool canGrow)
     else {
         if (xf86TargetUserpref(scrn, config, modes, enabled, width, height))
             xf86DrvMsg(i, X_INFO, "Using user preference for initial modes\n");
-        else if (xf86TargetRightOf(scrn, config, modes, enabled, width, height))
+        else if (xf86TargetRightOf(scrn, config, modes, enabled, width, height)) {
+            spanning = TRUE;
             xf86DrvMsg(i, X_INFO, "Using spanning desktop for initial modes\n");
+        }
         else if (xf86TargetPreferred
                  (scrn, config, modes, enabled, width, height))
             xf86DrvMsg(i, X_INFO, "Using exact sizes for initial modes\n");
@@ -2640,6 +2664,12 @@ xf86InitialConfiguration(ScrnInfoPtr scrn, Bool canGrow)
     }
 
     for (o = -1; nextEnabledOutput(config, enabled, &o);) {
+        xf86OutputPtr output = config->output[o];
+        if (!spanning)
+            xf86OutputInitialScale(output, modes[o]);
+        if (output->initial_scale_num != output->initial_scale_den)
+            xf86DrvMsg(i, X_INFO, "Output %s using XScale %u/%u\n", output->name,
+                       output->initial_scale_num, output->initial_scale_den);
         if (!modes[o])
             xf86DrvMsg(scrn->scrnIndex, X_ERROR,
                        "Output %s enabled but has no modes\n",
@@ -3393,9 +3423,11 @@ x86_crtc_box(xf86CrtcPtr crtc, BoxPtr crtc_box)
 {
     if (crtc->enabled) {
         crtc_box->x1 = crtc->x;
-        crtc_box->x2 = crtc->x + xf86ModeWidth(&crtc->mode, crtc->rotation);
+        crtc_box->x2 = crtc->x + XScaleUnscaleDim(
+            xf86ModeWidth(&crtc->mode, crtc->rotation), crtc->scale_num, crtc->scale_den);
         crtc_box->y1 = crtc->y;
-        crtc_box->y2 = crtc->y + xf86ModeHeight(&crtc->mode, crtc->rotation);
+        crtc_box->y2 = crtc->y + XScaleUnscaleDim(
+            xf86ModeHeight(&crtc->mode, crtc->rotation), crtc->scale_num, crtc->scale_den);
     }
     else
         crtc_box->x1 = crtc_box->x2 = crtc_box->y1 = crtc_box->y2 = 0;

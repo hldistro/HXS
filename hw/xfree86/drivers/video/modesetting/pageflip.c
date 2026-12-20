@@ -26,6 +26,7 @@
 #include <errno.h>
 
 #include "os/xserver_poll.h"
+#include "include/xscale_priv.h"
 
 #include <xf86drm.h>
 
@@ -185,7 +186,7 @@ do_queue_flip_on_crtc(ScreenPtr screen, xf86CrtcPtr crtc, uint32_t flags,
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmmode_tearfree_ptr trf = &drmmode_crtc->tearfree;
 
-    while (drmmode_crtc_flip(crtc, fb_id, x, y, flags, (void *)(long)seq)) {
+    while (drmmode_crtc_flip(crtc, fb_id, x, y, flags, (void *)(long)seq, NULL)) {
         /* We may have failed because the event queue was full.  Flush it
          * and retry.  If there was nothing to flush, then we failed for
          * some other reason and should just return an error.
@@ -334,7 +335,11 @@ ms_tearfree_dri_flip(modesettingPtr ms, xf86CrtcPtr crtc, void *event,
     RegionRec region;
     RegionPtr dirty;
 
-    if (!ms_tearfree_is_active_on_crtc(crtc))
+    /* With per-output composition the root's damage doesn't guarantee a
+     * TearFree flip. An external frame may replace it. Let Present use its
+     * vblank fallback instead of waiting for a flip that may never run. */
+    if (!ms_tearfree_is_active_on_crtc(crtc) || !ms->damage ||
+        XScaleBypassRootComposite(xf86ScrnToScreen(crtc->scrn)))
         return FALSE;
 
     /* Check for damage on the primary scanout to know if TearFree will flip */
@@ -345,12 +350,14 @@ ms_tearfree_dri_flip(modesettingPtr ms, xf86CrtcPtr crtc, void *event,
     /* Compute how much of the current damage intersects with this CRTC */
     RegionInit(&region, &crtc->bounds, 0);
     RegionIntersect(&region, &region, dirty);
+    Bool visible = RegionNotEmpty(&region);
+    RegionUninit(&region);
 
     /* No damage on this CRTC means no TearFree flip. This means the DRI client
      * didn't change this CRTC's contents at all with its presentation, possibly
      * because its window is fully occluded by another window on this CRTC.
      */
-    if (RegionNil(&region))
+    if (!visible)
         return FALSE;
 
     flip = calloc(1, sizeof(*flip));
@@ -601,9 +608,10 @@ ms_tearfree_dri_abort_all(xf86CrtcPtr crtc)
      * time and MSC for this CRTC.
      */
     ms_get_crtc_ust_msc(crtc, &usec, &msc);
-    xorg_list_for_each_entry_safe(flip, tmp, &trf->dri_flip_list, node)
+    xorg_list_for_each_entry_safe(flip, tmp, &trf->dri_flip_list, node) {
+        xorg_list_del(&flip->node);
         ms_pageflip_handler(msc, usec, flip);
-    xorg_list_init(&trf->dri_flip_list);
+    }
 }
 
 static void
@@ -647,6 +655,12 @@ ms_tearfree_flip_handler(uint64_t msc, uint64_t usec, void *data)
     trf->back_idx ^= 1;
     trf->flip_seq = 0;
 
+    /* The first successful fallback flip retires the external scanout. */
+    if (drmmode_crtc->xscale_fb_id) {
+        drmModeRmFB(drmmode_crtc->drmmode->fd, drmmode_crtc->xscale_fb_id);
+        drmmode_crtc->xscale_fb_id = 0;
+    }
+
     /* Notify DRI clients that their pixmaps are now visible on the display */
     ms_tearfree_dri_notify(trf, msc, usec);
 }
@@ -671,6 +685,10 @@ ms_do_tearfree_flip(ScreenPtr screen, xf86CrtcPtr crtc)
 
     /* Copy the damage to the back buffer and then flip it at the vblank */
     drmmode_copy_damage(crtc, trf->buf[idx].px, &trf->buf[idx].dmg, TRUE);
+    if (RegionNotEmpty(&trf->buf[idx].dmg)) {
+        ms_drm_abort_seq(crtc->scrn, seq);
+        return FALSE; /* Keep both buffers dirty and retry. */
+    }
     if (do_queue_flip_on_crtc(screen, crtc, DRM_MODE_PAGE_FLIP_EVENT,
                               seq, trf->buf[idx].fb_id, 0, 0))
         goto no_flip;
@@ -696,271 +714,3 @@ ms_tearfree_is_active_on_crtc(xf86CrtcPtr crtc)
     /* If TearFree is enabled, XServer owns the VT, and the CRTC is active */
     return trf->buf[0].px && crtc->scrn->vtSema && xf86_crtc_on(crtc);
 }
-
-#ifdef GLAMOR
-static void
-ms_xscale_flip_handler(uint64_t msc, uint64_t usec, void *data)
-{
-    xf86CrtcPtr crtc = data;
-    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
-    drmmode_ptr drmmode = drmmode_crtc->drmmode;
-
-    if (drmmode_crtc->xscale_fb_id &&
-        drmmode_crtc->xscale_fb_id != drmmode_crtc->xscale_pending_fb_id) {
-        drmModeRmFB(drmmode->fd, drmmode_crtc->xscale_fb_id);
-    }
-    drmmode_crtc->xscale_fb_id = drmmode_crtc->xscale_pending_fb_id;
-    drmmode_crtc->xscale_pending_fb_id = 0;
-    drmmode_crtc->xscale_flip_seq = 0;
-}
-
-static void
-ms_xscale_flip_abort(void *data)
-{
-    xf86CrtcPtr crtc = data;
-    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
-    drmmode_ptr drmmode = drmmode_crtc->drmmode;
-
-    if (drmmode_crtc->xscale_pending_fb_id) {
-        drmModeRmFB(drmmode->fd, drmmode_crtc->xscale_pending_fb_id);
-        drmmode_crtc->xscale_pending_fb_id = 0;
-    }
-    drmmode_crtc->xscale_flip_seq = 0;
-}
-
-Bool
-ms_xscale_present_crtc(ScreenPtr pScreen, RRCrtcPtr randr_crtc,
-                       PixmapPtr pixmap, RegionPtr damage,
-                       int in_fence_fd, CARD64 target_msc,
-                       int *out_fence_fd)
-{
-    ScrnInfoPtr scrn = xf86ScreenToScrn(pScreen);
-    modesettingPtr ms = modesettingPTR(scrn);
-    xf86CrtcPtr crtc;
-    drmmode_crtc_private_ptr drmmode_crtc;
-    struct gbm_bo *bo;
-    uint32_t fb_id = 0, seq = 0;
-
-    if (!randr_crtc || !randr_crtc->devPrivate || !pixmap)
-        return FALSE;
-
-    crtc = randr_crtc->devPrivate;
-    drmmode_crtc = crtc->driver_private;
-    if (!scrn->vtSema || !xf86_crtc_on(crtc))
-        return FALSE;
-
-    if (pixmap->drawable.width != crtc->mode.HDisplay ||
-        pixmap->drawable.height != crtc->mode.VDisplay)
-        return FALSE;
-
-    if (!ms->drmmode.glamor || !ms->glamor.gbm_bo_from_pixmap)
-        return FALSE;
-
-    if (in_fence_fd >= 0) {
-        struct pollfd pfd = { .fd = in_fence_fd, .events = POLLIN };
-        int r;
-        do {
-            r = xserver_poll(&pfd, 1, 50);
-        } while (r == -1 && errno == EINTR);
-    }
-
-    bo = ms->glamor.gbm_bo_from_pixmap(pScreen, pixmap);
-    if (!bo)
-        return FALSE;
-
-    if (drmmode_bo_import(&ms->drmmode, bo, &fb_id) != 0) {
-        gbm_bo_destroy(bo);
-        return FALSE;
-    }
-    gbm_bo_destroy(bo);
-
-    if (drmmode_crtc->xscale_flip_seq) {
-        ms_drain_drm_events(pScreen);
-    }
-
-    seq = ms_drm_queue_alloc(crtc, crtc, ms_xscale_flip_handler,
-                             ms_xscale_flip_abort);
-    if (!seq) {
-        drmModeRmFB(ms->fd, fb_id);
-        return FALSE;
-    }
-
-    drmmode_crtc->xscale_pending_fb_id = fb_id;
-    drmmode_crtc->xscale_flip_seq = seq;
-
-    if (do_queue_flip_on_crtc(pScreen, crtc, DRM_MODE_PAGE_FLIP_EVENT,
-                              seq, fb_id, 0, 0)) {
-        if (drmmode_crtc->xscale_pending_fb_id == fb_id) {
-            drmModeRmFB(ms->fd, fb_id);
-            drmmode_crtc->xscale_pending_fb_id = 0;
-        }
-        drmmode_crtc->xscale_flip_seq = 0;
-        return FALSE;
-    }
-
-    if (out_fence_fd)
-        *out_fence_fd = -1;
-
-    return TRUE;
-}
-
-Bool
-ms_xscale_flip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
-                    PixmapPtr pixmap, void *event,
-                    ms_pageflip_handler_proc pageflip_handler,
-                    ms_pageflip_abort_proc pageflip_abort,
-                    Bool async)
-{
-    ScrnInfoPtr scrn = xf86ScreenToScrn(pScreen);
-    modesettingPtr ms = modesettingPTR(scrn);
-    struct ms_flipdata *flipdata;
-    struct ms_crtc_pageflip *flip;
-    struct gbm_bo *bo;
-    uint32_t fb_id = 0, seq = 0, flags;
-
-    if (!crtc || !pixmap || !ms->drmmode.glamor || !ms->glamor.gbm_bo_from_pixmap)
-        return FALSE;
-
-    bo = ms->glamor.gbm_bo_from_pixmap(pScreen, pixmap);
-    if (!bo)
-        return FALSE;
-
-    if (drmmode_bo_import(&ms->drmmode, bo, &fb_id) != 0) {
-        gbm_bo_destroy(bo);
-        return FALSE;
-    }
-    gbm_bo_destroy(bo);
-
-    flipdata = calloc(1, sizeof(*flipdata));
-    if (!flipdata) {
-        drmModeRmFB(ms->fd, fb_id);
-        return FALSE;
-    }
-    flip = calloc(1, sizeof(*flip));
-    if (!flip) {
-        free(flipdata);
-        drmModeRmFB(ms->fd, fb_id);
-        return FALSE;
-    }
-
-    flipdata->event = event;
-    flipdata->screen = pScreen;
-    flipdata->event_handler = pageflip_handler;
-    flipdata->abort_handler = pageflip_abort;
-    flipdata->flip_count = 1;
-    flipdata->old_fb_id = ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id;
-    ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = fb_id;
-
-    flip->on_reference_crtc = TRUE;
-    flip->flipdata = flipdata;
-
-    seq = ms_drm_queue_alloc(crtc, flip, ms_pageflip_handler, ms_pageflip_abort);
-    if (!seq) {
-        ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = flipdata->old_fb_id;
-        drmModeRmFB(ms->fd, fb_id);
-        free(flip);
-        free(flipdata);
-        return FALSE;
-    }
-
-    flags = DRM_MODE_PAGE_FLIP_EVENT;
-    if (ms->drmmode.can_async_flip && async)
-        flags |= DRM_MODE_PAGE_FLIP_ASYNC;
-
-    if (do_queue_flip_on_crtc(pScreen, crtc, flags, seq, fb_id, 0, 0)) {
-        ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = flipdata->old_fb_id;
-        drmModeRmFB(ms->fd, fb_id);
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-Bool
-ms_xscale_unflip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
-                      void *event,
-                      ms_pageflip_handler_proc pageflip_handler,
-                      ms_pageflip_abort_proc pageflip_abort)
-{
-    drmmode_crtc_private_ptr drmmode_crtc;
-    drmmode_tearfree_ptr trf;
-    struct ms_flipdata *flipdata;
-    struct ms_crtc_pageflip *flip;
-    uint32_t seq;
-    uint32_t target_fb;
-
-    if (!crtc)
-        return FALSE;
-
-    drmmode_crtc = crtc->driver_private;
-    trf = &drmmode_crtc->tearfree;
-    if (!trf->buf[trf->back_idx ^ 1].fb_id)
-        return FALSE;
-
-    target_fb = trf->buf[trf->back_idx ^ 1].fb_id;
-    drmmode_copy_damage(crtc, trf->buf[trf->back_idx ^ 1].px,
-                        &trf->buf[trf->back_idx ^ 1].dmg, TRUE);
-
-    flipdata = calloc(1, sizeof(*flipdata));
-    if (!flipdata)
-        return FALSE;
-    flip = calloc(1, sizeof(*flip));
-    if (!flip) {
-        free(flipdata);
-        return FALSE;
-    }
-
-    flipdata->event = event;
-    flipdata->screen = pScreen;
-    flipdata->event_handler = pageflip_handler;
-    flipdata->abort_handler = pageflip_abort;
-    flipdata->flip_count = 1;
-    flipdata->old_fb_id = drmmode_crtc->xscale_fb_id;
-    drmmode_crtc->xscale_fb_id = 0;
-
-    flip->on_reference_crtc = TRUE;
-    flip->flipdata = flipdata;
-
-    seq = ms_drm_queue_alloc(crtc, flip, ms_pageflip_handler, ms_pageflip_abort);
-    if (!seq) {
-        free(flip);
-        free(flipdata);
-        return FALSE;
-    }
-
-    if (do_queue_flip_on_crtc(pScreen, crtc, DRM_MODE_PAGE_FLIP_EVENT,
-                              seq, target_fb, 0, 0)) {
-        return FALSE;
-    }
-
-    return TRUE;
-}
-#else
-Bool
-ms_xscale_present_crtc(ScreenPtr pScreen, RRCrtcPtr randr_crtc,
-                       PixmapPtr pixmap, RegionPtr damage,
-                       int in_fence_fd, CARD64 target_msc,
-                       int *out_fence_fd)
-{
-    return FALSE;
-}
-
-Bool
-ms_xscale_flip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
-                    PixmapPtr pixmap, void *event,
-                    ms_pageflip_handler_proc pageflip_handler,
-                    ms_pageflip_abort_proc pageflip_abort,
-                    Bool async)
-{
-    return FALSE;
-}
-
-Bool
-ms_xscale_unflip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
-                      void *event,
-                      ms_pageflip_handler_proc pageflip_handler,
-                      ms_pageflip_abort_proc pageflip_abort)
-{
-    return FALSE;
-}
-#endif

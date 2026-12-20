@@ -76,6 +76,7 @@ enum drmmode_crtc_property {
     DRMMODE_CRTC_GAMMA_LUT,
     DRMMODE_CRTC_GAMMA_LUT_SIZE,
     DRMMODE_CRTC_CTM,
+    DRMMODE_CRTC_OUT_FENCE_PTR,
     DRMMODE_CRTC__COUNT
 };
 
@@ -357,7 +358,7 @@ void drmmode_copy_damage(xf86CrtcPtr crtc, PixmapPtr dst, RegionPtr damage,
                          Bool empty);
 
 int drmmode_crtc_flip(xf86CrtcPtr crtc, uint32_t fb_id, int x, int y,
-                      uint32_t flags, void *data);
+                      uint32_t flags, void *data, int *out_fence_fd);
 
 Bool drmmode_crtc_get_fb_id(xf86CrtcPtr crtc, uint32_t *fb_id, int *x, int *y);
 

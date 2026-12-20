@@ -7,6 +7,9 @@ modesetting_srcs = [
     'present.c',
     'vblank.c',
 ]
+if build_glamor
+    modesetting_srcs += ['xscale_present.c']
+endif
 
 shared_module(
     'modesetting_drv',

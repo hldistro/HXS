@@ -32,7 +32,7 @@
 #include <X11/extensions/dpmsconst.h>
 
 #include "include/xf86DDC.h"
-#include "include/xscale_priv.h"
+#include "xf86Cursors_priv.h"
 
 #include "xf86.h"
 #include "xf86Crtc.h"
@@ -247,6 +247,20 @@ xf86_driver_load_cursor_argb(xf86CrtcPtr crtc, CARD32 *cursor_argb)
     return TRUE;
 }
 
+static xf86CursorGeometry
+crtc_cursor_geometry(xf86CrtcPtr crtc)
+{
+    xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(crtc->scrn)->cursor_info;
+    CursorPtr cursor = xf86CurrentCursor(crtc->scrn->pScreen);
+
+    if (!cursor)
+        return (xf86CursorGeometry) {
+            .num = 1, .den = 1, .width = info->MaxWidth, .height = info->MaxHeight
+        };
+    return xf86ScaledCursor(cursor->bits, info->MaxWidth, info->MaxHeight,
+                            crtc->scale_num, crtc->scale_den);
+}
+
 /*
  * Load a two color cursor into a driver that supports only ARGB cursors
  */
@@ -263,6 +277,7 @@ xf86_crtc_convert_cursor_to_argb(xf86CrtcPtr crtc, unsigned char *src)
     CARD32 bits;
     const Rotation rotation = xf86_crtc_cursor_rotation(crtc);
 
+    xf86CursorGeometry geometry = crtc_cursor_geometry(crtc);
     crtc->cursor_argb = FALSE;
 
     for (y = 0; y < cursor_info->MaxHeight; y++)
@@ -270,7 +285,8 @@ xf86_crtc_convert_cursor_to_argb(xf86CrtcPtr crtc, unsigned char *src)
             xf86_crtc_rotate_coord(rotation,
                                    cursor_info->MaxWidth,
                                    cursor_info->MaxHeight, x, y, &xin, &yin);
-            if (get_bit(src, cursor_info, xin, yin, TRUE) ==
+            if (xf86CursorSourcePoint(&geometry, &xin, &yin) &&
+                get_bit(src, cursor_info, xin, yin, TRUE) ==
                 ((flags & HARDWARE_CURSOR_INVERT_MASK) == 0)) {
                 if (get_bit(src, cursor_info, xin, yin, FALSE))
                     bits = xf86_config->cursor_fg;
@@ -386,8 +402,7 @@ xf86_crtc_transform_cursor_position(xf86CrtcPtr crtc, int *x, int *y)
     CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
     int hot_x = ScreenPriv ? ScreenPriv->HotX : 0;
     int hot_y = ScreenPriv ? ScreenPriv->HotY : 0;
-    int scaled_hot_x = XScaleRoundRatio(hot_x, snum, sden);
-    int scaled_hot_y = XScaleRoundRatio(hot_y, snum, sden);
+    xf86CursorGeometry geometry = crtc_cursor_geometry(crtc);
 
     *x = XScaleRoundRatio(*x - crtc->x + hot_x, snum, sden);
     *y = XScaleRoundRatio(*y - crtc->y + hot_y, snum, sden);
@@ -429,8 +444,8 @@ xf86_crtc_transform_cursor_position(xf86CrtcPtr crtc, int *x, int *y)
      * Transform position of cursor upper left corner
      */
     xf86_crtc_rotate_coord_back(crtc->rotation, cursor_info->MaxWidth,
-                                cursor_info->MaxHeight, scaled_hot_x,
-                                scaled_hot_y, &dx, &dy);
+                                cursor_info->MaxHeight, geometry.hot_x,
+                                geometry.hot_y, &dx, &dy);
     *x -= dx;
     *y -= dy;
 }
@@ -439,13 +454,8 @@ static void
 xf86_crtc_set_cursor_position(xf86CrtcPtr crtc, int x, int y)
 {
     ScrnInfoPtr scrn = crtc->scrn;
-    ScreenPtr screen = scrn->pScreen;
     xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(scrn);
     xf86CursorInfoPtr cursor_info = xf86_config->cursor_info;
-    xf86CursorScreenPtr ScreenPriv = dixPrivateKeyRegistered(&xf86CursorScreenKeyRec)
-        ? (xf86CursorScreenPtr) dixLookupPrivate(&screen->devPrivates,
-                                                 &xf86CursorScreenKeyRec)
-        : NULL;
     DisplayModePtr mode = &crtc->mode;
     CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
     CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
@@ -454,17 +464,9 @@ xf86_crtc_set_cursor_position(xf86CrtcPtr crtc, int x, int y)
     /*
      * Transform position of cursor on screen
      */
-    if (crtc->rotation != RR_Rotate_0)
+    if (crtc->rotation != RR_Rotate_0 || snum != sden)
         xf86_crtc_transform_cursor_position(crtc, &crtc_x, &crtc_y);
-    else if (snum != sden) {
-        int hot_x = ScreenPriv ? ScreenPriv->HotX : 0;
-        int hot_y = ScreenPriv ? ScreenPriv->HotY : 0;
-        int scaled_hot_x = XScaleRoundRatio(hot_x, snum, sden);
-        int scaled_hot_y = XScaleRoundRatio(hot_y, snum, sden);
-
-        crtc_x = XScaleRoundRatio(x + hot_x - crtc->x, snum, sden) - scaled_hot_x;
-        crtc_y = XScaleRoundRatio(y + hot_y - crtc->y, snum, sden) - scaled_hot_y;
-    } else {
+    else {
         crtc_x -= crtc->x;
         crtc_y -= crtc->y;
     }
@@ -517,7 +519,8 @@ xf86_crtc_load_cursor_image(xf86CrtcPtr crtc, CARD8 *src)
 
     crtc->cursor_argb = FALSE;
 
-    if (rotation == RR_Rotate_0)
+    xf86CursorGeometry geometry = crtc_cursor_geometry(crtc);
+    if (rotation == RR_Rotate_0 && geometry.num == geometry.den)
         cursor_image = src;
     else {
         int x, y;
@@ -533,6 +536,11 @@ xf86_crtc_load_cursor_image(xf86CrtcPtr crtc, CARD8 *src)
                                        cursor_info->MaxWidth,
                                        cursor_info->MaxHeight,
                                        x, y, &xin, &yin);
+                if (!xf86CursorSourcePoint(&geometry, &xin, &yin)) {
+                    if (cursor_info->Flags & HARDWARE_CURSOR_INVERT_MASK)
+                        set_bit(cursor_image, cursor_info, x, y, TRUE);
+                    continue;
+                }
                 if (get_bit(src, cursor_info, xin, yin, FALSE))
                     set_bit(cursor_image, cursor_info, x, y, FALSE);
                 if (get_bit(src, cursor_info, xin, yin, TRUE))
@@ -583,21 +591,9 @@ xf86_use_hw_cursor(ScreenPtr screen, CursorPtr cursor)
 
     for (c = 0; c < xf86_config->num_crtc; c++) {
         xf86CrtcPtr crtc = xf86_config->crtc[c];
-        CARD16 snum, sden;
 
-        if (!crtc->enabled)
-            continue;
-
-        if (crtc->transformPresent)
+        if (crtc->enabled && crtc->transformPresent)
             return FALSE;
-
-        snum = crtc->scale_num ? crtc->scale_num : 1;
-        sden = crtc->scale_den ? crtc->scale_den : 1;
-        if (snum != sden) {
-            if (XScaleScaleDim(cursor->bits->width, snum, sden) > cursor_info->MaxWidth ||
-                XScaleScaleDim(cursor->bits->height, snum, sden) > cursor_info->MaxHeight)
-                return FALSE;
-        }
     }
 
     return TRUE;
@@ -676,22 +672,25 @@ xf86_crtc_load_cursor_argb(xf86CrtcPtr crtc, CursorPtr cursor)
     int image_width = cursor_info->MaxWidth;
     int image_height = cursor_info->MaxHeight;
     const Rotation rotation = xf86_crtc_cursor_rotation(crtc);
-    CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
-    CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
-    int scaled_w = XScaleScaleDim(source_width, snum, sden);
-    int scaled_h = XScaleScaleDim(source_height, snum, sden);
+    xf86CursorGeometry geometry = xf86ScaledCursor(cursor->bits, image_width,
+        image_height, crtc->scale_num, crtc->scale_den);
+    CARD16 snum = geometry.num, sden = geometry.den;
+
+    crtc->cursor_argb = TRUE;
 
     for (y = 0; y < image_height; y++)
         for (x = 0; x < image_width; x++) {
             xf86_crtc_rotate_coord(rotation, image_width, image_height, x, y,
                                    &xin, &yin);
-            if (snum == sden) {
+            if (xin < 0 || yin < 0)
+                bits = 0;
+            else if (snum == sden) {
                 if (xin < source_width && yin < source_height)
                     bits = cursor_source[yin * source_width + xin];
                 else
                     bits = 0;
             } else {
-                if (xin < scaled_w && yin < scaled_h &&
+                if (xin < geometry.width && yin < geometry.height &&
                     source_width > 0 && source_height > 0) {
                     double sx = ((double) xin + 0.5) * (double) sden / (double) snum - 0.5;
                     double sy = ((double) yin + 0.5) * (double) sden / (double) snum - 0.5;

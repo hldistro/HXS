@@ -822,6 +822,10 @@ typedef struct _xf86CrtcConfig {
     char *name;
     const xf86ProviderFuncsRec *provider_funcs;
     RRProviderPtr randr_provider;
+
+    /* The driver can composite into a native-sized buffer on each CRTC. */
+    Bool xscale_scanout;
+    PixmapPtr xscale_rotation_source;
 } xf86CrtcConfigRec, *xf86CrtcConfigPtr;
 
 extern _X_EXPORT int xf86CrtcConfigPrivateIndex;

@@ -751,6 +751,7 @@ ms_tearfree_update_damages(ScreenPtr pScreen)
                              pScreen->GetScreenPixmap(pScreen),
                              NULL, ms->drmmode.fb_id, 0, 0);
         }
+        RegionUninit(&region);
     }
     DamageEmpty(ms->damage);
 }
@@ -767,16 +768,15 @@ ms_tearfree_do_flips(ScreenPtr pScreen)
     if (!ms->drmmode.tearfree_enable)
         return;
 
-    if (XScaleHasExternalCompositor(pScreen))
-        return;
-
     for (c = 0; c < xf86_config->num_crtc; c++) {
         xf86CrtcPtr crtc = xf86_config->crtc[c];
         drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
         drmmode_tearfree_ptr trf = &drmmode_crtc->tearfree;
 
-        if (!ms_tearfree_is_active_on_crtc(crtc)) {
-            /* Notify any lingering DRI clients waiting for a flip to finish */
+        if (!ms_tearfree_is_active_on_crtc(crtc) || drmmode_crtc->xscale_flip_seq ||
+            (drmmode_crtc->xscale_fb_id && XScaleHasExternalCompositor(pScreen))) {
+            /* A change of scanout owner can strand DRI clients queued
+             * against the previous TearFree buffers. */
             ms_tearfree_dri_abort_all(crtc);
             continue;
         }
@@ -785,7 +785,8 @@ ms_tearfree_do_flips(ScreenPtr pScreen)
          * there isn't any damage on the front buffer.
          */
         if (trf->flip_seq || ms->drmmode.dri2_flipping ||
-            ms->drmmode.present_flipping ||
+            (ms->drmmode.present_flipping &&
+             (!ms->flip_crtc || ms->flip_crtc == crtc)) ||
             RegionNil(&trf->buf[trf->back_idx ^ 1].dmg))
             continue;
 
@@ -794,7 +795,8 @@ ms_tearfree_do_flips(ScreenPtr pScreen)
             dispatch_damages(scrn, crtc, &trf->buf[trf->back_idx ^ 1].dmg,
                              trf->buf[trf->back_idx ^ 1].px, NULL,
                              trf->buf[trf->back_idx ^ 1].fb_id, 0, 0);
-            RegionEmpty(&trf->buf[trf->back_idx ^ 1].dmg);
+            if (!drmmode_crtc->xscale_fb_id)
+                RegionEmpty(&trf->buf[trf->back_idx ^ 1].dmg);
         }
     }
 #endif
@@ -2142,6 +2144,7 @@ gbm_create_device_by_name(int fd, const char* name)
     return ret;
 }
 
+#ifdef GLAMOR
 static void
 ms_xscale_post_init_root(CallbackListPtr *pcbl, void *closure, void *call_data)
 {
@@ -2155,12 +2158,12 @@ ms_xscale_post_init_root(CallbackListPtr *pcbl, void *closure, void *call_data)
     if (!pScrn || pScrn->PreInit != PreInit)
         return;
     ms = modesettingPTR(pScrn);
-    if (ms && XScaleIsEnabled(pScreen)) {
+    if (ms && ms->drmmode.tearfree_enable && XScaleIsEnabled(pScreen)) {
         XScaleRegisterDriverHooks(pScreen, NULL, ms_xscale_present_crtc);
-        if (ms->drmmode.tearfree_enable)
-            XScaleSetBuiltinScanout(pScreen, TRUE);
+        XScaleSetBuiltinScanout(pScreen, TRUE);
     }
 }
+#endif
 
 static Bool
 ScreenInit(ScreenPtr pScreen, int argc, char **argv)
@@ -2354,10 +2357,10 @@ ScreenInit(ScreenPtr pScreen, int argc, char **argv)
         return FALSE;
     }
 
+#ifdef GLAMOR
     if (!pScreen->isGPU)
         AddCallback(&RootWindowFinalizeCallback, ms_xscale_post_init_root, pScreen);
 
-#ifdef GLAMOR
     if (ms->drmmode.glamor_gbm) {
         if (!(ms->drmmode.dri2_enable = ms_dri2_screen_init(pScreen))) {
             xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
@@ -2499,8 +2502,10 @@ CloseScreen(ScreenPtr pScreen)
 #endif
 
     ms_vblank_close_screen(pScreen);
+#ifdef GLAMOR
     if (!pScreen->isGPU)
         DeleteCallback(&RootWindowFinalizeCallback, ms_xscale_post_init_root, pScreen);
+#endif
 
     if (ms->damage) {
         DamageUnregister(ms->damage);

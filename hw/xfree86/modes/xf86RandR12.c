@@ -29,6 +29,7 @@
 #include "dix/screenint_priv.h"
 #include "include/extinit.h"
 #include "include/xf86DDC.h"
+#include "include/xf86Cursor.h"
 #include "include/xscale_priv.h"
 #include "mi/mipointer_priv.h"
 #include "os/mathx_priv.h"
@@ -1148,6 +1149,15 @@ xf86RandR12CrtcSet(ScreenPtr pScreen,
     if (!crtc->scrn->vtSema)
         return FALSE;
 
+    /* Rotated and transformed scanouts use the RandR shadow path. Do not
+     * silently discard a scale pinned by a client. An automatic scale can
+     * return to 1x and will be recomputed on the next normal modeset. */
+    transform = RRCrtcGetTransform(randr_crtc);
+    Bool reset_scale = randr_mode && (transform || rotation != RR_Rotate_0) &&
+                       crtc->scale_num != crtc->scale_den;
+    if (reset_scale && randr_crtc->scale_explicit)
+        return FALSE;
+
     save_crtcs = calloc(config->num_output, sizeof(xf86CrtcPtr));
     if (!save_crtcs)
         return FALSE;
@@ -1163,7 +1173,6 @@ xf86RandR12CrtcSet(ScreenPtr pScreen,
         crtc->current_scanout_back != randr_crtc->scanout_pixmap_back)
         changed = TRUE;
 
-    transform = RRCrtcGetTransform(randr_crtc);
     if ((transform != NULL) != crtc->transformPresent)
         changed = TRUE;
     else if (transform &&
@@ -1202,10 +1211,15 @@ xf86RandR12CrtcSet(ScreenPtr pScreen,
 
         if (randr_mode) {
             DisplayModeRec mode;
+            CARD16 old_num = crtc->scale_num, old_den = crtc->scale_den;
 
             xf86RandRModeConvert(pScrn, randr_mode, &mode);
+            if (reset_scale)
+                crtc->scale_num = crtc->scale_den = 1;
             if (!xf86CrtcSetModeTransform
                 (crtc, &mode, rotation, transform, x, y)) {
+                crtc->scale_num = old_num;
+                crtc->scale_den = old_den;
                 crtc->enabled = save_enabled;
                 for (o = 0; o < config->num_output; o++) {
                     xf86OutputPtr output = config->output[o];
@@ -1215,6 +1229,8 @@ xf86RandR12CrtcSet(ScreenPtr pScreen,
                 free(save_crtcs);
                 return FALSE;
             }
+            if (reset_scale)
+                randr_crtc->scale_num = randr_crtc->scale_den = 1;
             xf86RandR13VerifyPanningArea(crtc, pScreen->width, pScreen->height);
             xf86RandR13Pan(crtc, randrp->pointerX, randrp->pointerY);
             randrp->panning = PANNING_ENABLED (crtc);
@@ -2365,14 +2381,20 @@ xf86RandR12SyncCrtcScale(ScreenPtr pScreen, RRCrtcPtr randr_crtc)
         return FALSE;
 
     crtc = randr_crtc->devPrivate;
+    if (randr_crtc->scale_num != randr_crtc->scale_den &&
+        (!XF86_CRTC_CONFIG_PTR(crtc->scrn)->xscale_scanout ||
+         crtc->transformPresent || (crtc->enabled && crtc->rotation != RR_Rotate_0)))
+        return FALSE;
     crtc->scale_num = randr_crtc->scale_num ? randr_crtc->scale_num : 1;
     crtc->scale_den = randr_crtc->scale_den ? randr_crtc->scale_den : 1;
     crtc->logical_w = randr_crtc->logical_w;
     crtc->logical_h = randr_crtc->logical_h;
 
-    if (crtc->enabled && crtc->scrn && crtc->scrn->vtSema)
-        xf86CrtcRotate(crtc);
+    if (crtc->enabled && crtc->scrn && crtc->scrn->vtSema &&
+        !xf86CrtcRotate(crtc))
+        return FALSE;
 
+    xf86CursorResetCursor(pScreen);
     if (inputInfo.pointer)
         miPointerUpdateSprite(inputInfo.pointer);
 
@@ -2380,14 +2402,17 @@ xf86RandR12SyncCrtcScale(ScreenPtr pScreen, RRCrtcPtr randr_crtc)
 }
 
 static void
-xf86RandR12PostInitRootWindow(CallbackListPtr *pcbl, void *unused, void *call_data)
+xf86RandR12PostInitRootWindow(CallbackListPtr *pcbl, void *closure, void *call_data)
 {
     ScreenPtr pScreen = call_data;
 
-    if (!pScreen)
+    if (!pScreen || pScreen != closure)
         return;
 
     XScaleRegisterDriverHooks(pScreen, xf86RandR12SyncCrtcScale, NULL);
+    ScaleScreenPtr ss = XScaleGetScreenPriv(pScreen);
+    if (ss && XF86_CRTC_CONFIG_PTR(xf86ScreenToScrn(pScreen))->xscale_scanout)
+        ss->choose_crtc_scale = xf86ChooseCrtcScale;
 }
 
 static Bool
@@ -2444,7 +2469,7 @@ xf86RandR12Init12(ScreenPtr pScreen)
     if (!xf86RandR12InitGamma(pScrn, 256))
         return FALSE;
 
-    AddCallback(&PostInitRootWindowCallback, xf86RandR12PostInitRootWindow, NULL);
+    AddCallback(&PostInitRootWindowCallback, xf86RandR12PostInitRootWindow, pScreen);
 
     return TRUE;
 }

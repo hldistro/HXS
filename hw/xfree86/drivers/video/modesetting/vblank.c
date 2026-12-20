@@ -32,6 +32,7 @@
 
 #include <xf86.h>
 #include <xf86Crtc.h>
+#include "include/xscale_priv.h"
 #include "driver.h"
 #include "drmmode_display.h"
 
@@ -67,21 +68,13 @@ static void box_intersect(BoxPtr dest, BoxPtr a, BoxPtr b)
 static void rr_crtc_box(RRCrtcPtr crtc, BoxPtr crtc_box)
 {
     if (crtc->mode) {
+        int width, height;
+
+        RRCrtcGetScanoutSize(crtc, &width, &height);
         crtc_box->x1 = crtc->x;
         crtc_box->y1 = crtc->y;
-        switch (crtc->rotation) {
-            case RR_Rotate_0:
-            case RR_Rotate_180:
-            default:
-                crtc_box->x2 = crtc->x + crtc->mode->mode.width;
-                crtc_box->y2 = crtc->y + crtc->mode->mode.height;
-                break;
-            case RR_Rotate_90:
-            case RR_Rotate_270:
-                crtc_box->x2 = crtc->x + crtc->mode->mode.height;
-                crtc_box->y2 = crtc->y + crtc->mode->mode.width;
-                break;
-        }
+        crtc_box->x2 = min(crtc->x + width, INT16_MAX);
+        crtc_box->y2 = min(crtc->y + height, INT16_MAX);
     } else
         crtc_box->x1 = crtc_box->x2 = crtc_box->y1 = crtc_box->y2 = 0;
 }
@@ -182,6 +175,20 @@ rr_crtc_covering_box_on_secondary(ScreenPtr pScreen, BoxPtr box)
     return NULL;
 }
 
+/* VBlank selection compares both the window and the CRTC in desktop units. */
+static void
+ms_drawable_box(DrawablePtr draw, BoxPtr box)
+{
+    if (draw->type == DRAWABLE_WINDOW && XScaleIsScaledWindow((WindowPtr) draw)) {
+        XScaleGetLogicalBorderExtent((WindowPtr) draw, box);
+        return;
+    }
+    box->x1 = draw->x;
+    box->y1 = draw->y;
+    box->x2 = min(draw->x + draw->width, INT16_MAX);
+    box->y2 = min(draw->y + draw->height, INT16_MAX);
+}
+
 xf86CrtcPtr
 ms_dri2_crtc_covering_drawable(DrawablePtr pDraw)
 {
@@ -189,11 +196,7 @@ ms_dri2_crtc_covering_drawable(DrawablePtr pDraw)
     RRCrtcPtr crtc = NULL;
     BoxRec box;
 
-    box.x1 = pDraw->x;
-    box.y1 = pDraw->y;
-    box.x2 = box.x1 + pDraw->width;
-    box.y2 = box.y1 + pDraw->height;
-
+    ms_drawable_box(pDraw, &box);
     crtc = rr_crtc_covering_box(pScreen, &box, TRUE);
     if (crtc) {
         return crtc->devPrivate;
@@ -208,11 +211,7 @@ ms_randr_crtc_covering_drawable(DrawablePtr pDraw)
     RRCrtcPtr crtc = NULL;
     BoxRec box;
 
-    box.x1 = pDraw->x;
-    box.y1 = pDraw->y;
-    box.x2 = box.x1 + pDraw->width;
-    box.y2 = box.y1 + pDraw->height;
-
+    ms_drawable_box(pDraw, &box);
     crtc = rr_crtc_covering_box(pScreen, &box, TRUE);
     if (!crtc) {
         crtc = rr_crtc_covering_box_on_secondary(pScreen, &box);

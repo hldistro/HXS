@@ -234,8 +234,10 @@ ms_present_flip_handler(modesettingPtr ms, uint64_t msc,
                   (long long) event->event_id,
                   (long long) msc, (long long) ust));
 
-    if (event->unflip)
+    if (event->unflip) {
         ms->drmmode.present_flipping = FALSE;
+        ms->flip_crtc = NULL;
+    }
 
     ms_present_vblank_handler(msc, ust, event);
 }
@@ -303,12 +305,21 @@ ms_present_check_unflip(RRCrtcPtr crtc,
      * Check stride, can't change that reliably on flip on some drivers, unless
      * the kms driver is atomic_modeset_capable.
      */
-    if (!ms->atomic_modeset_capable &&
-        pixmap->devKind != gbm_bo_get_stride(ms->drmmode.front_bo))
-        return FALSE;
-
     if (!ms->drmmode.glamor)
         return FALSE;
+
+    if (!ms->atomic_modeset_capable) {
+        struct gbm_bo *front = ms->drmmode.front_bo;
+
+        if (crtc && crtc->devPrivate && XScaleBypassRootComposite(screen)) {
+            xf86CrtcPtr xf86_crtc = crtc->devPrivate;
+            drmmode_crtc_private_ptr priv = xf86_crtc->driver_private;
+            drmmode_tearfree_ptr trf = &priv->tearfree;
+            front = trf->buf[trf->back_idx ^ 1].bo;
+        }
+        if (!front || pixmap->devKind != gbm_bo_get_stride(front))
+            return FALSE;
+    }
 
 #ifdef GBM_BO_WITH_MODIFIERS
     /* Check if buffer format/modifier is supported by all active CRTCs */
@@ -376,10 +387,9 @@ ms_present_check_flip(RRCrtcPtr crtc,
      */
 
     if (xscale_per_crtc) {
-        if (window->drawable.x != xf86_crtc->x ||
+        if (!ms_tearfree_is_active_on_crtc(xf86_crtc) ||
+            window->drawable.x != xf86_crtc->x ||
             window->drawable.y != xf86_crtc->y ||
-            window->drawable.x != pixmap->screen_x ||
-            window->drawable.y != pixmap->screen_y ||
             window->drawable.width != pixmap->drawable.width ||
             window->drawable.height != pixmap->drawable.height ||
             pixmap->drawable.width != xf86_crtc->mode.HDisplay ||
@@ -489,7 +499,8 @@ ms_present_flip(RRCrtcPtr crtc,
         if (ret) {
             ms->drmmode.present_flipping = TRUE;
             ms->flip_crtc = xf86_crtc;
-        }
+        } else
+            free(event);
         return ret;
     }
 
@@ -498,7 +509,7 @@ ms_present_flip(RRCrtcPtr crtc,
                          "Present-flip");
     if (ret) {
         ms->drmmode.present_flipping = TRUE;
-        ms->flip_crtc = xf86_crtc;
+        ms->flip_crtc = NULL;
     }
 
     return ret;
@@ -518,19 +529,28 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
 
     ms_present_set_screen_vrr(scrn, FALSE);
 
-    if (XScaleBypassRootComposite(screen) && ms->drmmode.tearfree_enable && ms->flip_crtc) {
+    /* A relayout may have disabled XScale since this flip was submitted. */
+    if (ms->flip_crtc) {
         struct ms_present_vblank_event *event = calloc(1, sizeof(*event));
         if (event) {
             event->event_id = event_id;
             event->unflip = TRUE;
             if (ms_xscale_unflip_crtc(screen, ms->flip_crtc, event,
-                                      ms_present_flip_handler, ms_present_flip_abort)) {
-                ms->flip_crtc = NULL;
+                                      ms_present_flip_handler, ms_present_flip_abort))
                 return;
-            }
             free(event);
         }
+        /* Retry via the regular per-output TearFree path. The root pixmap
+         * may have a different resolution from every physical scanout. */
+        drmmode_crtc_private_ptr priv = ms->flip_crtc->driver_private;
+        drmmode_tearfree_ptr trf = &priv->tearfree;
+        for (i = 0; i < ARRAY_SIZE(trf->buf); i++)
+            if (trf->buf[i].px)
+                RegionReset(&trf->buf[i].dmg, &ms->flip_crtc->bounds);
         ms->flip_crtc = NULL;
+        ms->drmmode.present_flipping = FALSE;
+        present_event_notify(event_id, 0, 0);
+        return;
     }
 
     if (ms_present_check_unflip(NULL, screen->root, pixmap, TRUE, NULL)) {

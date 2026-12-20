@@ -18,5 +18,6 @@ Bool xf86RandR12InitGamma(ScrnInfoPtr pScrn, unsigned gammaSize);
 
 void xf86RandR12CloseScreen(ScreenPtr pScreen);
 Bool xf86RandR12CreateScreenResources(ScreenPtr pScreen);
+void xf86ChooseCrtcScale(RRCrtcPtr crtc, CARD16 *num, CARD16 *den);
 
 #endif /* _XSERVER_XF86RANDR12_PRIV_H_ */

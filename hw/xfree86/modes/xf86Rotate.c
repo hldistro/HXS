@@ -69,13 +69,18 @@ xf86RotateCrtcRedisplay(xf86CrtcPtr crtc, PixmapPtr dst_pixmap,
     dst = CreatePicture(None,
                         &dst_pixmap->drawable,
                         format, 0L, NULL, serverClient, &error);
-    if (!dst)
+    if (!dst) {
+        FreePicture(src, None);
         return;
+    }
 
     if (transform_src) {
         error = SetPictureTransform(src, &crtc->crtc_to_framebuffer);
-        if (error)
+        if (error) {
+            FreePicture(src, None);
+            FreePicture(dst, None);
             return;
+        }
     }
     if (crtc->transform_in_use && crtc->filter)
         SetPicturePictFilter(src, crtc->filter, crtc->params, crtc->nparams);
@@ -172,6 +177,36 @@ xf86RotatePrepare(ScreenPtr pScreen)
     }
 }
 
+/* The screen pixmap is the live desktop background on mixed-DPI screens.
+ * A transformed 1x output needs a logical image including all redirected
+ * windows. Cache it across frames and refresh only damaged rectangles. */
+static DrawablePtr
+xf86RotationSource(ScreenPtr screen, xf86CrtcConfigPtr config, RegionPtr damage)
+{
+    PixmapPtr pixmap = config->xscale_rotation_source;
+    Bool scaled = XScaleBypassRootComposite(screen);
+
+    if (pixmap && (!scaled || pixmap->drawable.width != screen->width ||
+                   pixmap->drawable.height != screen->height)) {
+        dixDestroyPixmap(pixmap, None);
+        config->xscale_rotation_source = pixmap = NULL;
+    }
+    if (!scaled)
+        return &screen->root->drawable;
+    if (!pixmap) {
+        pixmap = screen->CreatePixmap(screen, screen->width, screen->height,
+                                      screen->rootDepth, 0);
+        if (!pixmap)
+            return NULL;
+        config->xscale_rotation_source = pixmap;
+        BoxRec full = { 0, 0, screen->width, screen->height };
+        RegionReset(damage, &full);
+    }
+    if (!XScaleCompositeCrtc(pixmap, damage, 0, 0, 1, 1))
+        return NULL;
+    return &pixmap->drawable;
+}
+
 static Bool
 xf86RotateRedisplay(ScreenPtr pScreen)
 {
@@ -196,6 +231,11 @@ xf86RotateRedisplay(ScreenPtr pScreen)
          */
         SourceValidate = pScreen->SourceValidate;
         pScreen->SourceValidate = miSourceValidate;
+        DrawablePtr source = xf86RotationSource(pScreen, xf86_config, region);
+        if (!source) {
+            pScreen->SourceValidate = SourceValidate;
+            return FALSE;
+        }
 
         for (c = 0; c < xf86_config->num_crtc; c++) {
             xf86CrtcPtr crtc = xf86_config->crtc[c];
@@ -209,8 +249,7 @@ xf86RotateRedisplay(ScreenPtr pScreen)
 
                 /* update damaged region */
                 if (RegionNotEmpty(&crtc_damage))
-                    xf86RotateCrtcRedisplay(crtc, crtc->rotatedPixmap,
-                                            &pScreen->root->drawable,
+                    xf86RotateCrtcRedisplay(crtc, crtc->rotatedPixmap, source,
                                             &crtc_damage, TRUE);
 
                 RegionUninit(&crtc_damage);
@@ -265,6 +304,10 @@ xf86RotateDestroy(xf86CrtcPtr crtc)
         if (xf86_config->crtc[c]->rotatedData)
             return;
 
+    if (xf86_config->xscale_rotation_source) {
+        dixDestroyPixmap(xf86_config->xscale_rotation_source, None);
+        xf86_config->xscale_rotation_source = NULL;
+    }
     /*
      * Clean up damage structures when no crtcs are rotated
      */
@@ -285,6 +328,10 @@ xf86RotateFreeShadow(ScrnInfoPtr pScrn)
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(pScrn);
     int c;
 
+    if (config->xscale_rotation_source) {
+        dixDestroyPixmap(config->xscale_rotation_source, None);
+        config->xscale_rotation_source = NULL;
+    }
     for (c = 0; c < config->num_crtc; c++) {
         xf86CrtcPtr crtc = config->crtc[c];
 

@@ -1972,6 +1972,24 @@ dot-area monitor, as determined from its largest size mode, that
 monitor defines the available zoom modes.
 (RandR 1.2-supporting drivers only)
 .TP 7
+.BI "Option \*qScale\*q \*q" factor \*q
+Set the number of physical pixels per logical pixel on this output.
+The default,
+.BR auto ,
+uses the mode and the monitor's physical size to estimate the scale
+in steps of 0.25, with a fallback of 1 for unreliable dimensions.
+An explicit value may be a decimal or a fraction from 0.25 to 8
+(for example, 1.25 or 3/2).
+Use 1 to disable automatic scaling for this output.
+The XScale extension preserves the physical video mode.
+Positions and relative placement use logical coordinates.
+For example, a 3840 by 2160 output at scale 2 occupies 1920 by 1080 units.
+.IP
+Requires XScale and a driver with per-output composition, currently
+.B modesetting
+with Glamor and TearFree.
+Outputs using rotation, reflection or a custom RandR transform use scale 1.
+.TP 7
 .BI "Option \*qPosition\*q \*q" x " " y \*q
 This optional entry specifies the position of the monitor within the X
 screen.

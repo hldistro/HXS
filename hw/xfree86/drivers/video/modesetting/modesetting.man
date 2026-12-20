@@ -132,6 +132,11 @@ tracking to minimize buffer copying and skip unnecessary flips when the
 screen's contents have not changed. It works on transformed screens too, such
 as rotated and scaled CRTCs. When PageFlip is enabled, fullscreen DRI
 applications will still have the discretion to not use tearing prevention.
+With Glamor, TearFree also provides the per-output buffers for XScale.
+See the
+.B Scale
+option in the Monitor section of
+.BR @xconfigfile@ (@filemansuffix@).
 .br
 The default is
 .B on.

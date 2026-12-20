@@ -32,6 +32,7 @@
 
 #include "dix/dix_priv.h"
 #include "include/xf86DDC.h"
+#include "include/xscale_priv.h"
 #include "mi/mi_priv.h"
 
 #include "xf86.h"
@@ -309,6 +310,22 @@ xf86RotateCloseScreen(ScreenPtr screen)
         xf86RotateDestroy(xf86_config->crtc[c]);
 }
 
+static void
+xf86CrtcScaleBounds(xf86CrtcPtr crtc, BoxPtr bounds)
+{
+    CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+    int w, h;
+
+    if (snum == sden)
+        return;
+
+    w = XScaleUnscaleDim(bounds->x2 - bounds->x1, snum, sden);
+    h = XScaleUnscaleDim(bounds->y2 - bounds->y1, snum, sden);
+    bounds->x2 = bounds->x1 + w;
+    bounds->y2 = bounds->y1 + h;
+}
+
 static Bool
 xf86CrtcFitsScreen(xf86CrtcPtr crtc, struct pixman_f_transform *crtc_to_fb)
 {
@@ -339,6 +356,7 @@ xf86CrtcFitsScreen(xf86CrtcPtr crtc, struct pixman_f_transform *crtc_to_fb)
         b.x2 += crtc->x;
         b.y2 += crtc->y;
     }
+    xf86CrtcScaleBounds(crtc, &b);
 
     return (0 <= b.x1 && b.x2 <= pScrn->virtualX &&
             0 <= b.y1 && b.y2 <= pScrn->virtualY);
@@ -485,6 +503,7 @@ xf86CrtcRotate(xf86CrtcPtr crtc)
     crtc->bounds.y1 = 0;
     crtc->bounds.y2 = crtc->mode.VDisplay;
     pixman_f_transform_bounds(&f_crtc_to_fb, &crtc->bounds);
+    xf86CrtcScaleBounds(crtc, &crtc->bounds);
 
     if (damage)
         xf86CrtcDamageShadow(crtc);

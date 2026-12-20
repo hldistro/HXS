@@ -30,6 +30,7 @@
 
 #include "dix/dix_priv.h"
 #include "dix/screen_hooks_priv.h"
+#include "include/xscale_priv.h"
 #include "Xext/randr/randrstr_priv.h"
 
 #include "edid_priv.h"
@@ -103,6 +104,8 @@ xf86CrtcCreate(ScrnInfoPtr scrn, const xf86CrtcFuncsRec * funcs)
     crtc->randr_crtc = NULL;
     crtc->rotation = RR_Rotate_0;
     crtc->desiredRotation = RR_Rotate_0;
+    crtc->scale_num = 1;
+    crtc->scale_den = 1;
     pixman_transform_init_identity(&crtc->crtc_to_framebuffer);
     pixman_f_transform_init_identity(&crtc->f_crtc_to_framebuffer);
     pixman_f_transform_init_identity(&crtc->f_framebuffer_to_crtc);
@@ -477,6 +480,7 @@ typedef enum {
     OPTION_PANNING,
     OPTION_PRIMARY,
     OPTION_DEFAULT_MODES,
+    OPTION_SCALE,
 } OutputOpts;
 
 static OptionInfoRec xf86OutputOptions[] = {
@@ -496,6 +500,7 @@ static OptionInfoRec xf86OutputOptions[] = {
     {OPTION_PANNING, "Panning", OPTV_STRING, {0}, FALSE},
     {OPTION_PRIMARY, "Primary", OPTV_BOOLEAN, {0}, FALSE},
     {OPTION_DEFAULT_MODES, "DefaultModes", OPTV_BOOLEAN, {0}, FALSE},
+    {OPTION_SCALE, "Scale", OPTV_STRING, {0}, FALSE},
     {-1, NULL, OPTV_NONE, {0}, FALSE},
 };
 
@@ -609,6 +614,45 @@ static const char *direction[4] = {
     "right"
 };
 
+static void
+xf86OutputParseScale(xf86OutputPtr output)
+{
+    const char *scale_str;
+    unsigned int num = 0, den = 0;
+
+    output->initial_scale_num = 1;
+    output->initial_scale_den = 1;
+
+    scale_str = xf86GetOptValString(output->options, OPTION_SCALE);
+    if (!scale_str || !*scale_str)
+        return;
+
+    if (sscanf(scale_str, "%u/%u", &num, &den) == 2 && num > 0 && den > 0) {
+        if ((uint64_t) num * 4 >= den && num <= (uint64_t) den * 8) {
+            output->initial_scale_num = (CARD16) num;
+            output->initial_scale_den = (CARD16) den;
+        }
+        return;
+    }
+
+    char *endptr = NULL;
+    double val = strtod(scale_str, &endptr);
+    if (endptr != scale_str && val >= 0.25 && val <= 8.0) {
+        num = (unsigned int) (val * 100.0 + 0.5);
+        den = 100;
+        if (num > 0) {
+            unsigned int a = num, b = den;
+            while (b) {
+                unsigned int t = a % b;
+                a = b;
+                b = t;
+            }
+            output->initial_scale_num = (CARD16) (num / a);
+            output->initial_scale_den = (CARD16) (den / a);
+        }
+    }
+}
+
 static Rotation
 xf86OutputInitialRotation(xf86OutputPtr output)
 {
@@ -657,12 +701,15 @@ xf86OutputCreate(ScrnInfoPtr scrn,
      */
     output->use_screen_monitor = (xf86_config->num_output == 0);
     output->randr_output = NULL;
+    output->initial_scale_num = 1;
+    output->initial_scale_den = 1;
     if (name) {
         xf86OutputSetMonitor(output);
         if (xf86OutputIgnored(output)) {
             free(output);
             return FALSE;
         }
+        xf86OutputParseScale(output);
     }
 
     if (xf86_config->output)
@@ -1055,12 +1102,12 @@ xf86DefaultScreenLimits(ScrnInfoPtr scrn, int *widthp, int *heightp,
         xf86CrtcPtr crtc = config->crtc[c];
 
         if (crtc->enabled) {
-            crtc_width =
-                crtc->desiredX + xf86ModeWidth(&crtc->desiredMode,
-                                               crtc->desiredRotation);
-            crtc_height =
-                crtc->desiredY + xf86ModeHeight(&crtc->desiredMode,
-                                                crtc->desiredRotation);
+            CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+            CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+            int mw = xf86ModeWidth(&crtc->desiredMode, crtc->desiredRotation);
+            int mh = xf86ModeHeight(&crtc->desiredMode, crtc->desiredRotation);
+            crtc_width = crtc->desiredX + XScaleUnscaleDim(mw, snum, sden);
+            crtc_height = crtc->desiredY + XScaleUnscaleDim(mh, snum, sden);
         }
         if (!canGrow) {
             for (o = 0; o < config->num_output; o++) {
@@ -1267,22 +1314,30 @@ xf86InitialOutputPositions(ScrnInfoPtr scrn, DisplayModePtr * modes)
                 output->initial_y = relative->initial_y;
                 switch (relation) {
                 case OPTION_BELOW:
-                    output->initial_y +=
-                        xf86ModeHeight(modes[or], relative->initial_rotation);
+                    output->initial_y += XScaleUnscaleDim(
+                        xf86ModeHeight(modes[or], relative->initial_rotation),
+                        relative->initial_scale_num,
+                        relative->initial_scale_den);
                     break;
                 case OPTION_RIGHT_OF:
-                    output->initial_x +=
-                        xf86ModeWidth(modes[or], relative->initial_rotation);
+                    output->initial_x += XScaleUnscaleDim(
+                        xf86ModeWidth(modes[or], relative->initial_rotation),
+                        relative->initial_scale_num,
+                        relative->initial_scale_den);
                     break;
                 case OPTION_ABOVE:
                     if (modes[o])
-                        output->initial_y -=
-                            xf86ModeHeight(modes[o], output->initial_rotation);
+                        output->initial_y -= XScaleUnscaleDim(
+                            xf86ModeHeight(modes[o], output->initial_rotation),
+                            output->initial_scale_num,
+                            output->initial_scale_den);
                     break;
                 case OPTION_LEFT_OF:
                     if (modes[o])
-                        output->initial_x -=
-                            xf86ModeWidth(modes[o], output->initial_rotation);
+                        output->initial_x -= XScaleUnscaleDim(
+                            xf86ModeWidth(modes[o], output->initial_rotation),
+                            output->initial_scale_num,
+                            output->initial_scale_den);
                     break;
                 default:
                     break;
@@ -2642,6 +2697,8 @@ xf86InitialConfiguration(ScrnInfoPtr scrn, Bool canGrow)
             crtc->desiredX = output->initial_x;
             crtc->desiredY = output->initial_y;
             crtc->desiredTransformPresent = FALSE;
+            crtc->scale_num = output->initial_scale_num ? output->initial_scale_num : 1;
+            crtc->scale_den = output->initial_scale_den ? output->initial_scale_den : 1;
             crtc->enabled = TRUE;
             memcpy(&crtc->panningTotalArea, &output->initialTotalArea,
                    sizeof(BoxRec));

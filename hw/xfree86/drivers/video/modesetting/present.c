@@ -35,6 +35,7 @@
 #include <time.h>
 
 #include "include/present.h"
+#include "include/xscale_priv.h"
 
 #include <xf86.h>
 #include <xf86Crtc.h>
@@ -348,6 +349,10 @@ ms_present_check_flip(RRCrtcPtr crtc,
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
     modesettingPtr ms = modesettingPTR(scrn);
     bool async_flip = !sync_flip;
+    xf86CrtcPtr xf86_crtc = crtc ? crtc->devPrivate : NULL;
+    Bool xscale_per_crtc = XScaleBypassRootComposite(screen) &&
+                           !XScaleHasExternalCompositor(screen) &&
+                           xf86_crtc != NULL;
 
     if (reason)
         *reason = PRESENT_FLIP_REASON_UNKNOWN;
@@ -369,7 +374,18 @@ ms_present_check_flip(RRCrtcPtr crtc,
      * See: https://github.com/X11Libre/xserver/issues/1812
      * See: https://github.com/X11Libre/xserver/issues/1754
      */
-    if (window->drawable.x != 0 || window->drawable.y != 0 ||
+
+    if (xscale_per_crtc) {
+        if (window->drawable.x != xf86_crtc->x ||
+            window->drawable.y != xf86_crtc->y ||
+            window->drawable.x != pixmap->screen_x ||
+            window->drawable.y != pixmap->screen_y ||
+            window->drawable.width != pixmap->drawable.width ||
+            window->drawable.height != pixmap->drawable.height ||
+            pixmap->drawable.width != xf86_crtc->mode.HDisplay ||
+            pixmap->drawable.height != xf86_crtc->mode.VDisplay)
+            goto no_flip;
+    } else if (window->drawable.x != 0 || window->drawable.y != 0 ||
         window->drawable.x != pixmap->screen_x || window->drawable.y != pixmap->screen_y ||
         window->drawable.width != pixmap->drawable.width ||
         window->drawable.height != pixmap->drawable.height) {
@@ -399,8 +415,7 @@ ms_present_check_flip(RRCrtcPtr crtc,
 
 no_flip:
     /* Export some info about TearFree if Present can't flip anyway */
-    if (reason && *reason == PRESENT_FLIP_REASON_UNKNOWN) {
-        xf86CrtcPtr xf86_crtc = crtc->devPrivate;
+    if (xf86_crtc && reason && *reason == PRESENT_FLIP_REASON_UNKNOWN) {
         drmmode_crtc_private_ptr drmmode_crtc = xf86_crtc->driver_private;
         drmmode_tearfree_ptr trf = &drmmode_crtc->tearfree;
 
@@ -466,11 +481,25 @@ ms_present_flip(RRCrtcPtr crtc,
         ms_present_set_screen_vrr(scrn, TRUE);
     }
 
+    if (XScaleBypassRootComposite(screen) && !XScaleHasExternalCompositor(screen) &&
+        ms->flip_window && XScaleIsTopLevelWindow(ms->flip_window)) {
+        ret = ms_xscale_flip_crtc(screen, xf86_crtc, pixmap, event,
+                                  ms_present_flip_handler, ms_present_flip_abort,
+                                  !sync_flip);
+        if (ret) {
+            ms->drmmode.present_flipping = TRUE;
+            ms->flip_crtc = xf86_crtc;
+        }
+        return ret;
+    }
+
     ret = ms_do_pageflip(screen, pixmap, event, xf86_crtc, !sync_flip,
                          ms_present_flip_handler, ms_present_flip_abort,
                          "Present-flip");
-    if (ret)
+    if (ret) {
         ms->drmmode.present_flipping = TRUE;
+        ms->flip_crtc = xf86_crtc;
+    }
 
     return ret;
 }
@@ -488,6 +517,21 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
     int i;
 
     ms_present_set_screen_vrr(scrn, FALSE);
+
+    if (XScaleBypassRootComposite(screen) && ms->drmmode.tearfree_enable && ms->flip_crtc) {
+        struct ms_present_vblank_event *event = calloc(1, sizeof(*event));
+        if (event) {
+            event->event_id = event_id;
+            event->unflip = TRUE;
+            if (ms_xscale_unflip_crtc(screen, ms->flip_crtc, event,
+                                      ms_present_flip_handler, ms_present_flip_abort)) {
+                ms->flip_crtc = NULL;
+                return;
+            }
+            free(event);
+        }
+        ms->flip_crtc = NULL;
+    }
 
     if (ms_present_check_unflip(NULL, screen->root, pixmap, TRUE, NULL)) {
         struct ms_present_vblank_event *event;

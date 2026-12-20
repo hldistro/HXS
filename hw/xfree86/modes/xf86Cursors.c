@@ -32,6 +32,7 @@
 #include <X11/extensions/dpmsconst.h>
 
 #include "include/xf86DDC.h"
+#include "include/xscale_priv.h"
 
 #include "xf86.h"
 #include "xf86Crtc.h"
@@ -381,9 +382,15 @@ xf86_crtc_transform_cursor_position(xf86CrtcPtr crtc, int *x, int *y)
                                                &xf86CursorScreenKeyRec);
     int dx, dy, t;
     bool swap_reflection = FALSE;
+    CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+    int hot_x = ScreenPriv ? ScreenPriv->HotX : 0;
+    int hot_y = ScreenPriv ? ScreenPriv->HotY : 0;
+    int scaled_hot_x = XScaleRoundRatio(hot_x, snum, sden);
+    int scaled_hot_y = XScaleRoundRatio(hot_y, snum, sden);
 
-    *x = *x - crtc->x + ScreenPriv->HotX;
-    *y = *y - crtc->y + ScreenPriv->HotY;
+    *x = XScaleRoundRatio(*x - crtc->x + hot_x, snum, sden);
+    *y = XScaleRoundRatio(*y - crtc->y + hot_y, snum, sden);
 
     switch (crtc->rotation & 0xf) {
     case RR_Rotate_0:
@@ -422,8 +429,8 @@ xf86_crtc_transform_cursor_position(xf86CrtcPtr crtc, int *x, int *y)
      * Transform position of cursor upper left corner
      */
     xf86_crtc_rotate_coord_back(crtc->rotation, cursor_info->MaxWidth,
-                                cursor_info->MaxHeight, ScreenPriv->HotX,
-                                ScreenPriv->HotY, &dx, &dy);
+                                cursor_info->MaxHeight, scaled_hot_x,
+                                scaled_hot_y, &dx, &dy);
     *x -= dx;
     *y -= dy;
 }
@@ -432,9 +439,16 @@ static void
 xf86_crtc_set_cursor_position(xf86CrtcPtr crtc, int x, int y)
 {
     ScrnInfoPtr scrn = crtc->scrn;
+    ScreenPtr screen = scrn->pScreen;
     xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(scrn);
     xf86CursorInfoPtr cursor_info = xf86_config->cursor_info;
+    xf86CursorScreenPtr ScreenPriv = dixPrivateKeyRegistered(&xf86CursorScreenKeyRec)
+        ? (xf86CursorScreenPtr) dixLookupPrivate(&screen->devPrivates,
+                                                 &xf86CursorScreenKeyRec)
+        : NULL;
     DisplayModePtr mode = &crtc->mode;
+    CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
     int crtc_x = x, crtc_y = y;
 
     /*
@@ -442,7 +456,15 @@ xf86_crtc_set_cursor_position(xf86CrtcPtr crtc, int x, int y)
      */
     if (crtc->rotation != RR_Rotate_0)
         xf86_crtc_transform_cursor_position(crtc, &crtc_x, &crtc_y);
-    else {
+    else if (snum != sden) {
+        int hot_x = ScreenPriv ? ScreenPriv->HotX : 0;
+        int hot_y = ScreenPriv ? ScreenPriv->HotY : 0;
+        int scaled_hot_x = XScaleRoundRatio(hot_x, snum, sden);
+        int scaled_hot_y = XScaleRoundRatio(hot_y, snum, sden);
+
+        crtc_x = XScaleRoundRatio(x + hot_x - crtc->x, snum, sden) - scaled_hot_x;
+        crtc_y = XScaleRoundRatio(y + hot_y - crtc->y, snum, sden) - scaled_hot_y;
+    } else {
         crtc_x -= crtc->x;
         crtc_y -= crtc->y;
     }
@@ -561,12 +583,21 @@ xf86_use_hw_cursor(ScreenPtr screen, CursorPtr cursor)
 
     for (c = 0; c < xf86_config->num_crtc; c++) {
         xf86CrtcPtr crtc = xf86_config->crtc[c];
+        CARD16 snum, sden;
 
         if (!crtc->enabled)
             continue;
 
         if (crtc->transformPresent)
             return FALSE;
+
+        snum = crtc->scale_num ? crtc->scale_num : 1;
+        sden = crtc->scale_den ? crtc->scale_den : 1;
+        if (snum != sden) {
+            if (XScaleScaleDim(cursor->bits->width, snum, sden) > cursor_info->MaxWidth ||
+                XScaleScaleDim(cursor->bits->height, snum, sden) > cursor_info->MaxHeight)
+                return FALSE;
+        }
     }
 
     return TRUE;
@@ -589,6 +620,46 @@ xf86_use_hw_cursor_argb(ScreenPtr screen, CursorPtr cursor)
     return TRUE;
 }
 
+static CARD32
+xscale_sample_argb_bilinear(const CARD32 *src, int w, int h, double sx, double sy)
+{
+    int x0, y0, x1, y1;
+    double fx, fy;
+    CARD32 p00, p10, p01, p11;
+    CARD32 out = 0;
+
+    if (sx < 0.0) sx = 0.0;
+    if (sy < 0.0) sy = 0.0;
+    if (sx > (double) (w - 1)) sx = (double) (w - 1);
+    if (sy > (double) (h - 1)) sy = (double) (h - 1);
+
+    x0 = (int) sx;
+    y0 = (int) sy;
+    x1 = (x0 + 1 < w) ? x0 + 1 : x0;
+    y1 = (y0 + 1 < h) ? y0 + 1 : y0;
+    fx = sx - (double) x0;
+    fy = sy - (double) y0;
+
+    p00 = src[y0 * w + x0];
+    p10 = src[y0 * w + x1];
+    p01 = src[y1 * w + x0];
+    p11 = src[y1 * w + x1];
+
+    for (int shift = 0; shift < 32; shift += 8) {
+        double c00 = (double) ((p00 >> shift) & 0xff);
+        double c10 = (double) ((p10 >> shift) & 0xff);
+        double c01 = (double) ((p01 >> shift) & 0xff);
+        double c11 = (double) ((p11 >> shift) & 0xff);
+        double top = c00 + (c10 - c00) * fx;
+        double bot = c01 + (c11 - c01) * fx;
+        int v = (int) (top + (bot - top) * fy + 0.5);
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        out |= ((CARD32) v) << shift;
+    }
+    return out;
+}
+
 static Bool
 xf86_crtc_load_cursor_argb(xf86CrtcPtr crtc, CursorPtr cursor)
 {
@@ -605,15 +676,32 @@ xf86_crtc_load_cursor_argb(xf86CrtcPtr crtc, CursorPtr cursor)
     int image_width = cursor_info->MaxWidth;
     int image_height = cursor_info->MaxHeight;
     const Rotation rotation = xf86_crtc_cursor_rotation(crtc);
+    CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+    int scaled_w = XScaleScaleDim(source_width, snum, sden);
+    int scaled_h = XScaleScaleDim(source_height, snum, sden);
 
     for (y = 0; y < image_height; y++)
         for (x = 0; x < image_width; x++) {
             xf86_crtc_rotate_coord(rotation, image_width, image_height, x, y,
                                    &xin, &yin);
-            if (xin < source_width && yin < source_height)
-                bits = cursor_source[yin * source_width + xin];
-            else
-                bits = 0;
+            if (snum == sden) {
+                if (xin < source_width && yin < source_height)
+                    bits = cursor_source[yin * source_width + xin];
+                else
+                    bits = 0;
+            } else {
+                if (xin < scaled_w && yin < scaled_h &&
+                    source_width > 0 && source_height > 0) {
+                    double sx = ((double) xin + 0.5) * (double) sden / (double) snum - 0.5;
+                    double sy = ((double) yin + 0.5) * (double) sden / (double) snum - 0.5;
+                    bits = xscale_sample_argb_bilinear(cursor_source,
+                                                       source_width, source_height,
+                                                       sx, sy);
+                } else {
+                    bits = 0;
+                }
+            }
             cursor_image[y * image_width + x] = bits;
         }
 

@@ -45,6 +45,7 @@
 #include "config/hotplug_priv.h"
 #include "dix/dix_priv.h"
 #include "include/edid.h"
+#include "include/xscale_priv.h"
 #include "include/xorgVersion.h"
 #include "mi/mi_priv.h"
 #include "os/mathx_priv.h"
@@ -764,6 +765,9 @@ ms_tearfree_do_flips(ScreenPtr pScreen)
     int c;
 
     if (!ms->drmmode.tearfree_enable)
+        return;
+
+    if (XScaleHasExternalCompositor(pScreen))
         return;
 
     for (c = 0; c < xf86_config->num_crtc; c++) {
@@ -2138,6 +2142,26 @@ gbm_create_device_by_name(int fd, const char* name)
     return ret;
 }
 
+static void
+ms_xscale_post_init_root(CallbackListPtr *pcbl, void *closure, void *call_data)
+{
+    ScreenPtr pScreen = call_data;
+    ScrnInfoPtr pScrn;
+    modesettingPtr ms;
+
+    if (!pScreen || pScreen != closure || pScreen->isGPU)
+        return;
+    pScrn = xf86ScreenToScrn(pScreen);
+    if (!pScrn || pScrn->PreInit != PreInit)
+        return;
+    ms = modesettingPTR(pScrn);
+    if (ms && XScaleIsEnabled(pScreen)) {
+        XScaleRegisterDriverHooks(pScreen, NULL, ms_xscale_present_crtc);
+        if (ms->drmmode.tearfree_enable)
+            XScaleSetBuiltinScanout(pScreen, TRUE);
+    }
+}
+
 static Bool
 ScreenInit(ScreenPtr pScreen, int argc, char **argv)
 {
@@ -2330,6 +2354,9 @@ ScreenInit(ScreenPtr pScreen, int argc, char **argv)
         return FALSE;
     }
 
+    if (!pScreen->isGPU)
+        AddCallback(&RootWindowFinalizeCallback, ms_xscale_post_init_root, pScreen);
+
 #ifdef GLAMOR
     if (ms->drmmode.glamor_gbm) {
         if (!(ms->drmmode.dri2_enable = ms_dri2_screen_init(pScreen))) {
@@ -2472,6 +2499,8 @@ CloseScreen(ScreenPtr pScreen)
 #endif
 
     ms_vblank_close_screen(pScreen);
+    if (!pScreen->isGPU)
+        DeleteCallback(&RootWindowFinalizeCallback, ms_xscale_post_init_root, pScreen);
 
     if (ms->damage) {
         DamageUnregister(ms->damage);

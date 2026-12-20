@@ -29,6 +29,8 @@
 #include "dix/screenint_priv.h"
 #include "include/extinit.h"
 #include "include/xf86DDC.h"
+#include "include/xscale_priv.h"
+#include "mi/mipointer_priv.h"
 #include "os/mathx_priv.h"
 #include "Xext/panoramiX/panoramiX_priv.h"
 #include "Xext/randr/randrstr_priv.h"
@@ -770,8 +772,12 @@ xf86RandR12CreateScreenResources(ScreenPtr pScreen)
     height = 0;
     for (c = 0; c < config->num_crtc; c++) {
         xf86CrtcPtr crtc = config->crtc[c];
-        int crtc_width = crtc->x + xf86ModeWidth(&crtc->mode, crtc->rotation);
-        int crtc_height = crtc->y + xf86ModeHeight(&crtc->mode, crtc->rotation);
+        CARD16 snum = crtc->scale_num ? crtc->scale_num : 1;
+        CARD16 sden = crtc->scale_den ? crtc->scale_den : 1;
+        int mw = xf86ModeWidth(&crtc->mode, crtc->rotation);
+        int mh = xf86ModeHeight(&crtc->mode, crtc->rotation);
+        int crtc_width = crtc->x + XScaleUnscaleDim(mw, snum, sden);
+        int crtc_height = crtc->y + XScaleUnscaleDim(mh, snum, sden);
 
         if (crtc->enabled) {
             if (crtc_width > width)
@@ -1739,6 +1745,10 @@ xf86RandR12CreateObjects12(ScreenPtr pScreen)
         xf86CrtcPtr crtc = config->crtc[c];
 
         crtc->randr_crtc = RRCrtcCreate(pScreen, crtc);
+        if (crtc->randr_crtc) {
+            crtc->randr_crtc->scale_num = crtc->scale_num ? crtc->scale_num : 1;
+            crtc->randr_crtc->scale_den = crtc->scale_den ? crtc->scale_den : 1;
+        }
     }
     /*
      * Configure outputs
@@ -2347,6 +2357,40 @@ xf86RandR16TerminateLease(ScreenPtr screen, RRLeasePtr randr_lease)
 }
 
 static Bool
+xf86RandR12SyncCrtcScale(ScreenPtr pScreen, RRCrtcPtr randr_crtc)
+{
+    xf86CrtcPtr crtc;
+
+    if (!randr_crtc || !randr_crtc->devPrivate)
+        return FALSE;
+
+    crtc = randr_crtc->devPrivate;
+    crtc->scale_num = randr_crtc->scale_num ? randr_crtc->scale_num : 1;
+    crtc->scale_den = randr_crtc->scale_den ? randr_crtc->scale_den : 1;
+    crtc->logical_w = randr_crtc->logical_w;
+    crtc->logical_h = randr_crtc->logical_h;
+
+    if (crtc->enabled && crtc->scrn && crtc->scrn->vtSema)
+        xf86CrtcRotate(crtc);
+
+    if (inputInfo.pointer)
+        miPointerUpdateSprite(inputInfo.pointer);
+
+    return TRUE;
+}
+
+static void
+xf86RandR12PostInitRootWindow(CallbackListPtr *pcbl, void *unused, void *call_data)
+{
+    ScreenPtr pScreen = call_data;
+
+    if (!pScreen)
+        return;
+
+    XScaleRegisterDriverHooks(pScreen, xf86RandR12SyncCrtcScale, NULL);
+}
+
+static Bool
 xf86RandR12Init12(ScreenPtr pScreen)
 {
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
@@ -2399,6 +2443,8 @@ xf86RandR12Init12(ScreenPtr pScreen)
 
     if (!xf86RandR12InitGamma(pScrn, 256))
         return FALSE;
+
+    AddCallback(&PostInitRootWindowCallback, xf86RandR12PostInitRootWindow, NULL);
 
     return TRUE;
 }

@@ -149,6 +149,7 @@ typedef struct _modesettingRec {
     /* VRR support */
     Bool vrr_support;
     WindowPtr flip_window;
+    xf86CrtcPtr flip_crtc;
 
     Bool is_connector_vrr_capable;
     uint32_t connector_prop_id;
@@ -265,6 +266,19 @@ void
 ms_tearfree_dri_abort_all(xf86CrtcPtr crtc);
 
 Bool ms_do_tearfree_flip(ScreenPtr screen, xf86CrtcPtr crtc);
+Bool ms_xscale_present_crtc(ScreenPtr pScreen, RRCrtcPtr randr_crtc,
+                            PixmapPtr pixmap, RegionPtr damage,
+                            int in_fence_fd, CARD64 target_msc,
+                            int *out_fence_fd);
+Bool ms_xscale_flip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                         PixmapPtr pixmap, void *event,
+                         ms_pageflip_handler_proc pageflip_handler,
+                         ms_pageflip_abort_proc pageflip_abort,
+                         Bool async);
+Bool ms_xscale_unflip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                           void *event,
+                           ms_pageflip_handler_proc pageflip_handler,
+                           ms_pageflip_abort_proc pageflip_abort);
 
 #endif
 

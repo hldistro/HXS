@@ -37,11 +37,14 @@
 #include <unistd.h>
 
 #include "dix/dix_priv.h"
+#include "dix/window_priv.h"
+#include "include/xscale_priv.h"
 #include "os/fmt.h"
 #include "os/mathx_priv.h"
 #include "Xext/present/present_priv.h"
 
 #include "inputstr.h"
+#include "windowstr.h"
 #include "xf86str.h"
 #include "X11/Xatom.h"
 #include "mi.h"
@@ -1421,6 +1424,244 @@ drmmode_copy_fb(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
 #endif
 }
 
+static void
+drmmode_composite_scaled_pixmap(ScreenPtr pScreen,
+                                PixmapPtr src_px, PictFormatPtr src_fmt,
+                                PicturePtr dst_pic, CARD8 op,
+                                int dx1, int dy1, int dx2, int dy2)
+{
+    int dst_w = dx2 - dx1;
+    int dst_h = dy2 - dy1;
+    int src_w, src_h;
+    PicturePtr src_pic;
+    int error;
+
+    if (!src_px || !src_fmt || !dst_pic || dst_w <= 0 || dst_h <= 0)
+        return;
+
+    src_w = src_px->drawable.width;
+    src_h = src_px->drawable.height;
+    if (src_w <= 0 || src_h <= 0)
+        return;
+
+    src_pic = CreatePicture(None, &src_px->drawable, src_fmt, 0, NULL,
+                            serverClient, &error);
+    if (!src_pic)
+        return;
+
+    if (src_w != dst_w || src_h != dst_h) {
+        PictTransform xform = {
+            .matrix = {
+                { pixman_double_to_fixed((double) src_w / (double) dst_w), 0, 0 },
+                { 0, pixman_double_to_fixed((double) src_h / (double) dst_h), 0 },
+                { 0, 0, IntToxFixed(1) }
+            }
+        };
+        char filter_name[] = "bilinear";
+        PictFilterPtr filter = PictureFindFilter(pScreen, filter_name, 8);
+
+        SetPictureTransform(src_pic, &xform);
+        if (filter)
+            SetPicturePictFilter(src_pic, filter, NULL, 0);
+    }
+
+    CompositePicture(op, src_pic, NULL, dst_pic,
+                     0, 0, 0, 0, dx1, dy1, dst_w, dst_h);
+    FreePicture(src_pic, None);
+}
+
+static void
+drmmode_scanout_per_crtc(xf86CrtcPtr crtc, PixmapPtr dst, RegionPtr dmg)
+{
+    ScreenPtr pScreen = xf86ScrnToScreen(crtc->scrn);
+    WindowPtr pRoot = pScreen->root;
+    PixmapPtr pRootPix = pScreen->GetScreenPixmap(pScreen);
+    PictFormatPtr root_fmt = PictureWindowFormat(pRoot);
+    PicturePtr dst_pic;
+    RegionRec dst_reg, root_reg;
+    CARD16 cnum = crtc->scale_num ? crtc->scale_num : 1;
+    CARD16 cden = crtc->scale_den ? crtc->scale_den : 1;
+    int dst_w = dst->drawable.width;
+    int dst_h = dst->drawable.height;
+    int n, error;
+    BoxPtr b;
+    BoxRec *boxes;
+    int count = 0;
+
+    if (!pRoot || !pRootPix || !root_fmt || RegionNil(dmg))
+        return;
+
+    n = RegionNumRects(dmg);
+    b = RegionRects(dmg);
+    boxes = calloc((size_t) n, sizeof(BoxRec));
+    if (!boxes)
+        return;
+
+    for (int i = 0; i < n; i++) {
+        int lx1 = b[i].x1 - crtc->x;
+        int ly1 = b[i].y1 - crtc->y;
+        int lx2 = b[i].x2 - crtc->x;
+        int ly2 = b[i].y2 - crtc->y;
+        int px1 = (lx1 >= 0) ? (int) (((int64_t) lx1 * cnum) / cden) : 0;
+        int py1 = (ly1 >= 0) ? (int) (((int64_t) ly1 * cnum) / cden) : 0;
+        int px2 = (lx2 >= 0) ? (int) (((int64_t) lx2 * cnum + cden - 1) / cden) : 0;
+        int py2 = (ly2 >= 0) ? (int) (((int64_t) ly2 * cnum + cden - 1) / cden) : 0;
+
+        if (px1 < 0) px1 = 0;
+        if (py1 < 0) py1 = 0;
+        if (px2 > dst_w) px2 = dst_w;
+        if (py2 > dst_h) py2 = dst_h;
+        if (px2 > px1 && py2 > py1) {
+            boxes[count++] = (BoxRec){ (short) px1, (short) py1, (short) px2, (short) py2 };
+        }
+    }
+
+    if (count == 0) {
+        free(boxes);
+        return;
+    }
+
+    RegionInitBoxes(&dst_reg, boxes, count);
+    free(boxes);
+
+    dst_pic = CreatePicture(None, &dst->drawable, root_fmt, 0, NULL,
+                            serverClient, &error);
+    if (!dst_pic) {
+        RegionUninit(&dst_reg);
+        return;
+    }
+
+    RegionNull(&root_reg);
+    RegionCopy(&root_reg, &dst_reg);
+    for (WindowPtr pWin = pRoot->lastChild; pWin; pWin = pWin->prevSib) {
+        if (!pWin->viewable || pWin->drawable.class == InputOnly)
+            continue;
+        if (pWin->redirectDraw == RedirectDrawNone)
+            continue;
+        if (pWin->drawable.depth == 32 || wBoundingShape(pWin))
+            continue;
+
+        int lx = 0, ly = 0, lw = 0, lh = 0;
+        int bw = wBorderWidth(pWin);
+        XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+        BoxRec obox = {
+            .x1 = (short) XScaleRoundRatio((lx - bw) - crtc->x, cnum, cden),
+            .y1 = (short) XScaleRoundRatio((ly - bw) - crtc->y, cnum, cden),
+            .x2 = (short) XScaleRoundRatio((lx + lw + bw) - crtc->x, cnum, cden),
+            .y2 = (short) XScaleRoundRatio((ly + lh + bw) - crtc->y, cnum, cden),
+        };
+        if (obox.x2 > obox.x1 && obox.y2 > obox.y1) {
+            RegionRec oreg;
+            RegionInit(&oreg, &obox, 1);
+            RegionSubtract(&root_reg, &root_reg, &oreg);
+            RegionUninit(&oreg);
+        }
+    }
+
+    if (RegionNotEmpty(&root_reg)) {
+        int rx1 = XScaleRoundRatio(-crtc->x, cnum, cden);
+        int ry1 = XScaleRoundRatio(-crtc->y, cnum, cden);
+        int rx2 = XScaleRoundRatio((int) pRootPix->drawable.width - crtc->x, cnum, cden);
+        int ry2 = XScaleRoundRatio((int) pRootPix->drawable.height - crtc->y, cnum, cden);
+
+        SetPictureClipRegion(dst_pic, 0, 0, &root_reg);
+        drmmode_composite_scaled_pixmap(pScreen, pRootPix, root_fmt, dst_pic,
+                                        PictOpSrc, rx1, ry1, rx2, ry2);
+    }
+    RegionUninit(&root_reg);
+
+    for (WindowPtr pWin = pRoot->lastChild; pWin; pWin = pWin->prevSib) {
+        PixmapPtr pWinPix;
+        PictFormatPtr win_fmt;
+        int lx = 0, ly = 0, lw = 0, lh = 0;
+        int bw = wBorderWidth(pWin);
+        int dx1, dy1, dx2, dy2;
+        RegionRec win_clip;
+        BoxRec wbox;
+        CARD8 op;
+
+        if (!pWin->viewable || pWin->drawable.class == InputOnly)
+            continue;
+        if (pWin->redirectDraw == RedirectDrawNone)
+            continue;
+
+        pWinPix = pScreen->GetWindowPixmap(pWin);
+        win_fmt = PictureWindowFormat(pWin);
+        if (!pWinPix || !win_fmt)
+            continue;
+
+        XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+        dx1 = XScaleRoundRatio((lx - bw) - crtc->x, cnum, cden);
+        dy1 = XScaleRoundRatio((ly - bw) - crtc->y, cnum, cden);
+        dx2 = XScaleRoundRatio((lx + lw + bw) - crtc->x, cnum, cden);
+        dy2 = XScaleRoundRatio((ly + lh + bw) - crtc->y, cnum, cden);
+        if (dx2 <= 0 || dy2 <= 0 || dx1 >= dst_w || dy1 >= dst_h)
+            continue;
+
+        wbox.x1 = (short) max(0, dx1);
+        wbox.y1 = (short) max(0, dy1);
+        wbox.x2 = (short) min(dst_w, dx2);
+        wbox.y2 = (short) min(dst_h, dy2);
+        if (wbox.x2 <= wbox.x1 || wbox.y2 <= wbox.y1)
+            continue;
+
+        RegionInit(&win_clip, &wbox, 1);
+        RegionIntersect(&win_clip, &win_clip, &dst_reg);
+        if (RegionNil(&win_clip)) {
+            RegionUninit(&win_clip);
+            continue;
+        }
+
+        op = (pWin->drawable.depth == 32 || wBoundingShape(pWin)) ? PictOpOver : PictOpSrc;
+
+        if (wBoundingShape(pWin)) {
+            RegionPtr shape = wBoundingShape(pWin);
+            int sn = RegionNumRects(shape);
+            BoxPtr sb = RegionRects(shape);
+            BoxRec *sboxes = calloc((size_t) sn, sizeof(BoxRec));
+            if (sboxes) {
+                CARD16 wnum = 1, wden = 1;
+                int scount = 0;
+                int bx_off = XScaleRoundRatio(lx - crtc->x, cnum, cden);
+                int by_off = XScaleRoundRatio(ly - crtc->y, cnum, cden);
+                int64_t s_num = (int64_t) cnum * (int64_t) wden;
+                int64_t s_den = (int64_t) cden * (int64_t) wnum;
+                XScaleGetWindowScale(pWin, &wnum, &wden);
+                s_num = (int64_t) cnum * (int64_t) wden;
+                s_den = (int64_t) cden * (int64_t) wnum;
+                for (int si = 0; si < sn; si++) {
+                    int sx1 = bx_off + (int) (((int64_t) sb[si].x1 * s_num) / s_den);
+                    int sy1 = by_off + (int) (((int64_t) sb[si].y1 * s_num) / s_den);
+                    int sx2 = bx_off + (int) (((int64_t) sb[si].x2 * s_num + s_den - 1) / s_den);
+                    int sy2 = by_off + (int) (((int64_t) sb[si].y2 * s_num + s_den - 1) / s_den);
+                    if (sx2 > sx1 && sy2 > sy1) {
+                        sboxes[scount++] = (BoxRec){ (short) sx1, (short) sy1, (short) sx2, (short) sy2 };
+                    }
+                }
+                if (scount > 0) {
+                    RegionRec sreg;
+                    RegionInitBoxes(&sreg, sboxes, scount);
+                    RegionIntersect(&win_clip, &win_clip, &sreg);
+                    RegionUninit(&sreg);
+                } else {
+                    RegionEmpty(&win_clip);
+                }
+                free(sboxes);
+            }
+        }
+
+        if (RegionNotEmpty(&win_clip)) {
+            SetPictureClipRegion(dst_pic, 0, 0, &win_clip);
+            drmmode_composite_scaled_pixmap(pScreen, pWinPix, win_fmt, dst_pic,
+                                            op, dx1, dy1, dx2, dy2);
+        }
+        RegionUninit(&win_clip);
+    }
+
+    FreePicture(dst_pic, None);
+    RegionUninit(&dst_reg);
+}
+
 void
 drmmode_copy_damage(xf86CrtcPtr crtc, PixmapPtr dst, RegionPtr dmg, Bool empty)
 {
@@ -1431,6 +1672,8 @@ drmmode_copy_damage(xf86CrtcPtr crtc, PixmapPtr dst, RegionPtr dmg, Bool empty)
     if (crtc->rotatedPixmap) {
         src = &crtc->rotatedPixmap->drawable;
         xf86RotateCrtcRedisplay(crtc, dst, src, dmg, FALSE);
+    } else if (XScaleBypassRootComposite(pScreen) && !crtc->transformPresent) {
+        drmmode_scanout_per_crtc(crtc, dst, dmg);
     } else {
         src = &pScreen->GetScreenPixmap(pScreen)->drawable;
         PixmapDirtyCopyArea(dst, src, 0, 0, -crtc->x, -crtc->y, dmg);
@@ -1458,6 +1701,17 @@ drmmode_destroy_tearfree_shadow(xf86CrtcPtr crtc)
 
     if (trf->flip_seq)
         ms_drm_abort_seq(crtc->scrn, trf->flip_seq);
+
+    if (drmmode_crtc->xscale_flip_seq)
+        ms_drm_abort_seq(crtc->scrn, drmmode_crtc->xscale_flip_seq);
+    if (drmmode_crtc->xscale_fb_id) {
+        drmModeRmFB(drmmode_crtc->drmmode->fd, drmmode_crtc->xscale_fb_id);
+        drmmode_crtc->xscale_fb_id = 0;
+    }
+    if (drmmode_crtc->xscale_pending_fb_id) {
+        drmModeRmFB(drmmode_crtc->drmmode->fd, drmmode_crtc->xscale_pending_fb_id);
+        drmmode_crtc->xscale_pending_fb_id = 0;
+    }
 
     for (i = 0; i < ARRAY_SIZE(trf->buf); i++) {
         if (trf->buf[i].px) {

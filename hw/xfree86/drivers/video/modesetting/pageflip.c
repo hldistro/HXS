@@ -696,3 +696,271 @@ ms_tearfree_is_active_on_crtc(xf86CrtcPtr crtc)
     /* If TearFree is enabled, XServer owns the VT, and the CRTC is active */
     return trf->buf[0].px && crtc->scrn->vtSema && xf86_crtc_on(crtc);
 }
+
+#ifdef GLAMOR
+static void
+ms_xscale_flip_handler(uint64_t msc, uint64_t usec, void *data)
+{
+    xf86CrtcPtr crtc = data;
+    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+    drmmode_ptr drmmode = drmmode_crtc->drmmode;
+
+    if (drmmode_crtc->xscale_fb_id &&
+        drmmode_crtc->xscale_fb_id != drmmode_crtc->xscale_pending_fb_id) {
+        drmModeRmFB(drmmode->fd, drmmode_crtc->xscale_fb_id);
+    }
+    drmmode_crtc->xscale_fb_id = drmmode_crtc->xscale_pending_fb_id;
+    drmmode_crtc->xscale_pending_fb_id = 0;
+    drmmode_crtc->xscale_flip_seq = 0;
+}
+
+static void
+ms_xscale_flip_abort(void *data)
+{
+    xf86CrtcPtr crtc = data;
+    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+    drmmode_ptr drmmode = drmmode_crtc->drmmode;
+
+    if (drmmode_crtc->xscale_pending_fb_id) {
+        drmModeRmFB(drmmode->fd, drmmode_crtc->xscale_pending_fb_id);
+        drmmode_crtc->xscale_pending_fb_id = 0;
+    }
+    drmmode_crtc->xscale_flip_seq = 0;
+}
+
+Bool
+ms_xscale_present_crtc(ScreenPtr pScreen, RRCrtcPtr randr_crtc,
+                       PixmapPtr pixmap, RegionPtr damage,
+                       int in_fence_fd, CARD64 target_msc,
+                       int *out_fence_fd)
+{
+    ScrnInfoPtr scrn = xf86ScreenToScrn(pScreen);
+    modesettingPtr ms = modesettingPTR(scrn);
+    xf86CrtcPtr crtc;
+    drmmode_crtc_private_ptr drmmode_crtc;
+    struct gbm_bo *bo;
+    uint32_t fb_id = 0, seq = 0;
+
+    if (!randr_crtc || !randr_crtc->devPrivate || !pixmap)
+        return FALSE;
+
+    crtc = randr_crtc->devPrivate;
+    drmmode_crtc = crtc->driver_private;
+    if (!scrn->vtSema || !xf86_crtc_on(crtc))
+        return FALSE;
+
+    if (pixmap->drawable.width != crtc->mode.HDisplay ||
+        pixmap->drawable.height != crtc->mode.VDisplay)
+        return FALSE;
+
+    if (!ms->drmmode.glamor || !ms->glamor.gbm_bo_from_pixmap)
+        return FALSE;
+
+    if (in_fence_fd >= 0) {
+        struct pollfd pfd = { .fd = in_fence_fd, .events = POLLIN };
+        int r;
+        do {
+            r = xserver_poll(&pfd, 1, 50);
+        } while (r == -1 && errno == EINTR);
+    }
+
+    bo = ms->glamor.gbm_bo_from_pixmap(pScreen, pixmap);
+    if (!bo)
+        return FALSE;
+
+    if (drmmode_bo_import(&ms->drmmode, bo, &fb_id) != 0) {
+        gbm_bo_destroy(bo);
+        return FALSE;
+    }
+    gbm_bo_destroy(bo);
+
+    if (drmmode_crtc->xscale_flip_seq) {
+        ms_drain_drm_events(pScreen);
+    }
+
+    seq = ms_drm_queue_alloc(crtc, crtc, ms_xscale_flip_handler,
+                             ms_xscale_flip_abort);
+    if (!seq) {
+        drmModeRmFB(ms->fd, fb_id);
+        return FALSE;
+    }
+
+    drmmode_crtc->xscale_pending_fb_id = fb_id;
+    drmmode_crtc->xscale_flip_seq = seq;
+
+    if (do_queue_flip_on_crtc(pScreen, crtc, DRM_MODE_PAGE_FLIP_EVENT,
+                              seq, fb_id, 0, 0)) {
+        if (drmmode_crtc->xscale_pending_fb_id == fb_id) {
+            drmModeRmFB(ms->fd, fb_id);
+            drmmode_crtc->xscale_pending_fb_id = 0;
+        }
+        drmmode_crtc->xscale_flip_seq = 0;
+        return FALSE;
+    }
+
+    if (out_fence_fd)
+        *out_fence_fd = -1;
+
+    return TRUE;
+}
+
+Bool
+ms_xscale_flip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                    PixmapPtr pixmap, void *event,
+                    ms_pageflip_handler_proc pageflip_handler,
+                    ms_pageflip_abort_proc pageflip_abort,
+                    Bool async)
+{
+    ScrnInfoPtr scrn = xf86ScreenToScrn(pScreen);
+    modesettingPtr ms = modesettingPTR(scrn);
+    struct ms_flipdata *flipdata;
+    struct ms_crtc_pageflip *flip;
+    struct gbm_bo *bo;
+    uint32_t fb_id = 0, seq = 0, flags;
+
+    if (!crtc || !pixmap || !ms->drmmode.glamor || !ms->glamor.gbm_bo_from_pixmap)
+        return FALSE;
+
+    bo = ms->glamor.gbm_bo_from_pixmap(pScreen, pixmap);
+    if (!bo)
+        return FALSE;
+
+    if (drmmode_bo_import(&ms->drmmode, bo, &fb_id) != 0) {
+        gbm_bo_destroy(bo);
+        return FALSE;
+    }
+    gbm_bo_destroy(bo);
+
+    flipdata = calloc(1, sizeof(*flipdata));
+    if (!flipdata) {
+        drmModeRmFB(ms->fd, fb_id);
+        return FALSE;
+    }
+    flip = calloc(1, sizeof(*flip));
+    if (!flip) {
+        free(flipdata);
+        drmModeRmFB(ms->fd, fb_id);
+        return FALSE;
+    }
+
+    flipdata->event = event;
+    flipdata->screen = pScreen;
+    flipdata->event_handler = pageflip_handler;
+    flipdata->abort_handler = pageflip_abort;
+    flipdata->flip_count = 1;
+    flipdata->old_fb_id = ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id;
+    ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = fb_id;
+
+    flip->on_reference_crtc = TRUE;
+    flip->flipdata = flipdata;
+
+    seq = ms_drm_queue_alloc(crtc, flip, ms_pageflip_handler, ms_pageflip_abort);
+    if (!seq) {
+        ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = flipdata->old_fb_id;
+        drmModeRmFB(ms->fd, fb_id);
+        free(flip);
+        free(flipdata);
+        return FALSE;
+    }
+
+    flags = DRM_MODE_PAGE_FLIP_EVENT;
+    if (ms->drmmode.can_async_flip && async)
+        flags |= DRM_MODE_PAGE_FLIP_ASYNC;
+
+    if (do_queue_flip_on_crtc(pScreen, crtc, flags, seq, fb_id, 0, 0)) {
+        ((drmmode_crtc_private_ptr) crtc->driver_private)->xscale_fb_id = flipdata->old_fb_id;
+        drmModeRmFB(ms->fd, fb_id);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+Bool
+ms_xscale_unflip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                      void *event,
+                      ms_pageflip_handler_proc pageflip_handler,
+                      ms_pageflip_abort_proc pageflip_abort)
+{
+    drmmode_crtc_private_ptr drmmode_crtc;
+    drmmode_tearfree_ptr trf;
+    struct ms_flipdata *flipdata;
+    struct ms_crtc_pageflip *flip;
+    uint32_t seq;
+    uint32_t target_fb;
+
+    if (!crtc)
+        return FALSE;
+
+    drmmode_crtc = crtc->driver_private;
+    trf = &drmmode_crtc->tearfree;
+    if (!trf->buf[trf->back_idx ^ 1].fb_id)
+        return FALSE;
+
+    target_fb = trf->buf[trf->back_idx ^ 1].fb_id;
+    drmmode_copy_damage(crtc, trf->buf[trf->back_idx ^ 1].px,
+                        &trf->buf[trf->back_idx ^ 1].dmg, TRUE);
+
+    flipdata = calloc(1, sizeof(*flipdata));
+    if (!flipdata)
+        return FALSE;
+    flip = calloc(1, sizeof(*flip));
+    if (!flip) {
+        free(flipdata);
+        return FALSE;
+    }
+
+    flipdata->event = event;
+    flipdata->screen = pScreen;
+    flipdata->event_handler = pageflip_handler;
+    flipdata->abort_handler = pageflip_abort;
+    flipdata->flip_count = 1;
+    flipdata->old_fb_id = drmmode_crtc->xscale_fb_id;
+    drmmode_crtc->xscale_fb_id = 0;
+
+    flip->on_reference_crtc = TRUE;
+    flip->flipdata = flipdata;
+
+    seq = ms_drm_queue_alloc(crtc, flip, ms_pageflip_handler, ms_pageflip_abort);
+    if (!seq) {
+        free(flip);
+        free(flipdata);
+        return FALSE;
+    }
+
+    if (do_queue_flip_on_crtc(pScreen, crtc, DRM_MODE_PAGE_FLIP_EVENT,
+                              seq, target_fb, 0, 0)) {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+#else
+Bool
+ms_xscale_present_crtc(ScreenPtr pScreen, RRCrtcPtr randr_crtc,
+                       PixmapPtr pixmap, RegionPtr damage,
+                       int in_fence_fd, CARD64 target_msc,
+                       int *out_fence_fd)
+{
+    return FALSE;
+}
+
+Bool
+ms_xscale_flip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                    PixmapPtr pixmap, void *event,
+                    ms_pageflip_handler_proc pageflip_handler,
+                    ms_pageflip_abort_proc pageflip_abort,
+                    Bool async)
+{
+    return FALSE;
+}
+
+Bool
+ms_xscale_unflip_crtc(ScreenPtr pScreen, xf86CrtcPtr crtc,
+                      void *event,
+                      ms_pageflip_handler_proc pageflip_handler,
+                      ms_pageflip_abort_proc pageflip_abort)
+{
+    return FALSE;
+}
+#endif

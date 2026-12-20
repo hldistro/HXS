@@ -258,6 +258,10 @@ typedef struct {
     Bool cursor_dim_fallback_warned;
 
     int* cursor_pitches;
+
+    uint32_t xscale_fb_id;
+    uint32_t xscale_pending_fb_id;
+    uint32_t xscale_flip_seq;
 } drmmode_crtc_private_rec, *drmmode_crtc_private_ptr;
 
 typedef struct {

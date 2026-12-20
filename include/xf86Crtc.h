@@ -408,6 +408,11 @@ struct _xf86Crtc {
     /* Added in ABI version 6
      */
     PixmapPtr current_scanout_back;
+
+    /* XScale per-CRTC logical scaling (num/den, default 1/1) */
+    CARD16 scale_num;
+    CARD16 scale_den;
+    int logical_w, logical_h;
 };
 
 typedef struct _xf86OutputFuncs {
@@ -643,6 +648,9 @@ struct _xf86Output {
     INT16 initialBorder[4];
 
     struct xf86CrtcTileInfo tile_info;
+
+    CARD16 initial_scale_num;
+    CARD16 initial_scale_den;
 };
 
 typedef struct _xf86ProviderFuncs {

@@ -80,6 +80,82 @@ rendercheck = find_program('rendercheck', required:false)
 subdir('info')
 
 if get_option('xvfb')
+    if build_xscale
+        xscale_xcb = dependency('xcb', required: false)
+        xscale_randr = dependency('xcb-randr', version: '>=1.12', required: false)
+        if xscale_xcb.found() and xscale_randr.found()
+            xscale_deps = [xscale_xcb, xscale_randr]
+            xscale_cargs = []
+            if conf_data.has('XTRANS_SEND_FDS') and xscale_xcb.version().version_compare('>=1.10')
+                xscale_cargs += ['-DTEST_FDS']
+                xscale_shm = dependency('xcb-shm', version: '>=1.10', required: false)
+                if build_mitshm and xscale_shm.found()
+                    xscale_deps += [xscale_shm]
+                    xscale_cargs += ['-DTEST_SHM']
+                endif
+            endif
+            xscale_present = dependency('xcb-present', required: false)
+            if xscale_present.found()
+                xscale_deps += [xscale_present]
+                xscale_cargs += ['-DTEST_PRESENT']
+            endif
+            xscale_scenarios = ['layout', 'grid', 'configure', 'reparent', 'virtual', 'wm',
+                                'paint', 'hotplug', 'rollback', 'grab']
+            xscale_xi = dependency('xcb-xinput', required: false)
+            xscale_shape = dependency('xcb-shape', required: false)
+            if xscale_xi.found() and xscale_shape.found()
+                xscale_deps += [xscale_xi, xscale_shape]
+                xscale_cargs += ['-DTEST_XI2']
+                xscale_scenarios += ['input']
+            endif
+            xscale_composite = dependency('xcb-composite', required: false)
+            if xscale_composite.found()
+                xscale_deps += [xscale_composite]
+                xscale_cargs += ['-DTEST_COMPOSITE']
+                xscale_scenarios += ['composite', 'legacy']
+            endif
+            xscale_render = dependency('xcb-render', required: false)
+            if xscale_render.found()
+                xscale_deps += [xscale_render]
+                xscale_cargs += ['-DTEST_RENDER']
+            endif
+            xscale_client = executable('xscale-client', 'xscale-client.c',
+                include_directories: inc,
+                c_args: xscale_cargs,
+                dependencies: xscale_deps)
+            xscale_args = ['-nolisten', 'tcp', '-extension', 'GLX', '-screen', '0']
+            if meson.get_compiler('c').has_link_argument('-Wl,-wrap,InitOutput')
+                scanout_server = executable('xscale-vfb', vfb_sources, 'xscale-vfb.c',
+                    include_directories: inc, dependencies: common_dep,
+                    link_args: ['-Wl,-wrap,InitOutput'], link_with: vfb_link)
+                xscale_scenarios += ['scanout', 'seam', 'mixed', 'argb', 'fractional',
+                                     'uhd', 'transaction']
+                if xscale_present.found()
+                    xscale_scenarios += ['present']
+                endif
+                xscale_runner = scanout_server
+                xscale_server_args = ['-terminate']
+                foreach scenario, ext : {'disabled': 'XScale', 'no-composite': 'COMPOSITE'}
+                    test('xscale-' + scenario, scanout_server,
+                        args: [xscale_client, scenario, '-terminate', '-extension', ext] +
+                              xscale_args + ['3840x2160x24', '-crtcs', '2@1920x1080'],
+                        timeout: 90, suite: ['xvfb', 'xscale'])
+                endforeach
+            else
+                xscale_runner = simple_xinit
+                xscale_server_args = ['--', xvfb_server]
+            endif
+            foreach scenario : xscale_scenarios
+                crtcs = scenario == 'grid' ? '4@1920x1080' : '2@1920x1080'
+                size = scenario == 'uhd' ? '5760x2160x24' : '3840x2160x24'
+                test('xscale-' + scenario, xscale_runner,
+                    args: [xscale_client, scenario] + xscale_server_args + xscale_args +
+                          [size, '-crtcs', crtcs],
+                    timeout: 90, suite: ['xvfb', 'xscale'])
+            endforeach
+        endif
+    endif
+
     xvfb_args = [
         xvfb_server.full_path(),
         '-screen',
@@ -183,6 +259,15 @@ subdir('bugs')
 subdir('pyxtest')
 
 if build_xorg
+    if build_xscale and build_modesetting and build_glamor
+        xscale_kms = executable('xscale-kms',
+            ['xscale-kms.c', '../hw/xfree86/drivers/video/modesetting/xscale_present.c'],
+            include_directories: [inc, xorg_inc],
+            c_args: xorg_c_args,
+            dependencies: [common_dep, udev_dep, libdrm_dep, gbm_dep])
+        test('xscale-kms', xscale_kms, suite: ['xscale'])
+    endif
+
 # Tests that require at least some DDX functions in order to fully link
 # For now, requires xf86 ddx, could be adjusted to use another
     unit_sources = [

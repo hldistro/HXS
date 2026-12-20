@@ -10,6 +10,7 @@
 #include <X11/extensions/XI2proto.h>
 
 #include "dix/client_priv.h"
+#include "dix/cursor_priv.h"
 #include "dix/dix_priv.h"
 #include "dix/extension_priv.h"
 #include "dix/input_priv.h"
@@ -22,6 +23,8 @@
 #include "include/windowstr.h"
 #include "miext/extinit_priv.h"
 #include "Xext/randr/randrstr_priv.h"
+#include "Xext/composite/compositeext_priv.h"
+#include "Xext/present/present_priv.h"
 
 #include "xscale.h"
 
@@ -32,25 +35,6 @@ DevPrivateKeyRec xscaleWindowPrivKeyRec;
 DevPrivateKeyRec xscaleClientPrivKeyRec;
 
 RESTYPE XScaleSubType = 0;
-
-static CARD16
-xscale_gcd(CARD16 a, CARD16 b)
-{
-    while (b != 0) {
-        CARD16 t = a % b;
-        a = b;
-        b = t;
-    }
-    return a ? a : 1;
-}
-
-static void
-xscale_reduce(CARD16 *num, CARD16 *den)
-{
-    CARD16 g = xscale_gcd(*num, *den);
-    *num /= g;
-    *den /= g;
-}
 
 ScaleScreenPtr
 XScaleGetScreenPriv(ScreenPtr pScreen)
@@ -103,10 +87,7 @@ Bool
 XScaleBypassRootComposite(ScreenPtr pScreen)
 {
     ScaleScreenPtr ss = XScaleGetScreenPriv(pScreen);
-    if (!ss)
-        return FALSE;
-    return ss->composite_bypass_root || ss->compositor_client != NULL ||
-           ss->builtin_scanout_active;
+    return ss && ss->auto_redirect_done;
 }
 
 Bool
@@ -116,29 +97,42 @@ XScaleHasExternalCompositor(ScreenPtr pScreen)
     return ss && ss->compositor_client != NULL;
 }
 
+/* On an ordinary 1x desktop keep the normal Composite and Present paths.
+ * The DDX and Composite initialize in either order. Never bypass the root
+ * until all top-level redirects have actually succeeded. */
+static Bool
+refresh_scanout(ScreenPtr screen, ScaleScreenPtr ss)
+{
+    Bool needed = ss->compositor_client != NULL;
+
+    if (!screen->root || !ss->enable_auto_redirect)
+        return FALSE;
+    if (ss->builtin_scanout && !needed) {
+        rrScrPrivPtr rr = rrGetScrPriv(screen);
+        for (int i = 0; rr && i < rr->numCrtcs; i++) {
+            RRCrtcPtr crtc = rr->crtcs[i];
+            if (crtc->mode && crtc->scale_num != crtc->scale_den) {
+                needed = TRUE;
+                break;
+            }
+        }
+    }
+    if (needed != ss->auto_redirect_done) {
+        if (!ss->enable_auto_redirect(screen, needed))
+            return FALSE;
+        ss->auto_redirect_done = needed;
+        XScaleDamageScreen(screen);
+    }
+    return TRUE;
+}
+
 void
 XScaleSetBuiltinScanout(ScreenPtr pScreen, Bool enable)
 {
     ScaleScreenPtr ss = XScaleGetScreenPriv(pScreen);
-    if (!ss)
-        return;
-    ss->builtin_scanout_active = enable;
-    ss->composite_bypass_root = enable || (ss->compositor_client != NULL);
-
-    if (enable && !ss->auto_redirect_done && ss->enable_auto_redirect) {
-        if (ss->enable_auto_redirect(pScreen))
-            ss->auto_redirect_done = TRUE;
-    }
-
-    if (enable && pScreen->GetScreenPixmap) {
-        PixmapPtr pRootPix = (*pScreen->GetScreenPixmap) (pScreen);
-        if (pRootPix) {
-            BoxRec box = { 0, 0, pScreen->width, pScreen->height };
-            RegionRec reg;
-            RegionInit(&reg, &box, 1);
-            DamageDamageRegion(&pRootPix->drawable, &reg);
-            RegionUninit(&reg);
-        }
+    if (ss) {
+        ss->builtin_scanout = enable;
+        refresh_scanout(pScreen, ss);
     }
 }
 
@@ -164,10 +158,7 @@ XScaleRegisterCompositeHook(ScreenPtr pScreen,
     if (!ss)
         return;
     ss->enable_auto_redirect = enable_auto_redirect;
-    if (ss->builtin_scanout_active && !ss->auto_redirect_done && enable_auto_redirect) {
-        if (enable_auto_redirect(pScreen))
-            ss->auto_redirect_done = TRUE;
-    }
+    refresh_scanout(pScreen, ss);
 }
 
 static void
@@ -184,10 +175,20 @@ xscale_damage_screen_pixmap(ScreenPtr pScreen, RegionPtr reg)
 }
 
 void
+XScaleDamageScreen(ScreenPtr screen)
+{
+    BoxRec box = { 0, 0, screen->width, screen->height };
+    RegionRec damage;
+    RegionInit(&damage, &box, 1);
+    xscale_damage_screen_pixmap(screen, &damage);
+    RegionUninit(&damage);
+}
+
+void
 XScaleReportWindowDamage(WindowPtr pWin, RegionPtr pRegion)
 {
     ScreenPtr pScreen;
-    int lx = 0, ly = 0, lw = 0, lh = 0;
+    int lx, ly;
     CARD16 snum = 1, sden = 1;
     RegionRec logical_reg;
 
@@ -197,11 +198,8 @@ XScaleReportWindowDamage(WindowPtr pWin, RegionPtr pRegion)
     if (!pScreen || !pScreen->root || pWin == pScreen->root)
         return;
 
-    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
-    if (!XScaleIsTopLevelWindow(pWin)) {
-        lx = pWin->drawable.x;
-        ly = pWin->drawable.y;
-    }
+    lx = pWin->drawable.x;
+    ly = pWin->drawable.y;
     XScaleGetWindowScale(pWin, &snum, &sden);
 
     if (snum == sden) {
@@ -209,13 +207,16 @@ XScaleReportWindowDamage(WindowPtr pWin, RegionPtr pRegion)
         RegionCopy(&logical_reg, pRegion);
         RegionTranslate(&logical_reg, lx, ly);
     } else {
+        ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
         int n = RegionNumRects(pRegion);
         BoxPtr rects = RegionRects(pRegion);
-        BoxRec *out = calloc((size_t) n, sizeof(BoxRec));
+        BoxRec local, *out = n == 1 ? &local : calloc(n, sizeof(*out));
         int count = 0;
 
-        if (!out)
+        if (!out) {
+            XScaleReportWindowLogicalRect(pWin);
             return;
+        }
         for (int i = 0; i < n; i++) {
             int x1 = rects[i].x1;
             int y1 = rects[i].y1;
@@ -230,19 +231,31 @@ XScaleReportWindowDamage(WindowPtr pWin, RegionPtr pRegion)
             int by2 = (y2 >= 0) ? (int) (((int64_t) y2 * sden + snum - 1) / snum)
                                 : (int) (((int64_t) y2 * sden) / snum);
 
-            out[count].x1 = (short) (lx + bx1);
-            out[count].y1 = (short) (ly + by1);
-            out[count].x2 = (short) (lx + bx2);
-            out[count].y2 = (short) (ly + by2);
-            if (out[count].x2 > out[count].x1 && out[count].y2 > out[count].y1)
-                count++;
+            /* A fullscreen backing ends at the physical mode boundary.
+             * Its final pixels may round beyond the last logical cell. */
+            if (sw->logical_valid) {
+                if (x1 < pWin->drawable.width)
+                    bx1 = min(bx1, (int) sw->logical_w - 1);
+                if (y1 < pWin->drawable.height)
+                    by1 = min(by1, (int) sw->logical_h - 1);
+            }
+            /* A partially offscreen backing can extend past the signed
+             * region limit. Intersect in wide coordinates first. */
+            x1 = max(0, lx + bx1);
+            y1 = max(0, ly + by1);
+            x2 = min(pScreen->width, lx + bx2);
+            y2 = min(pScreen->height, ly + by2);
+            if (x2 > x1 && y2 > y1)
+                out[count++] = (BoxRec) { x1, y1, x2, y2 };
         }
-        if (count == 0) {
+        Bool ok = count && RegionInitBoxes(&logical_reg, out, count);
+        if (out != &local)
             free(out);
+        if (!ok) {
+            if (count)
+                XScaleReportWindowLogicalRect(pWin);
             return;
         }
-        RegionInitBoxes(&logical_reg, out, count);
-        free(out);
     }
 
     xscale_damage_screen_pixmap(pScreen, &logical_reg);
@@ -258,14 +271,16 @@ XScaleReportWindowLogicalRect(WindowPtr pWin)
     BoxRec box;
     RegionRec reg;
 
-    if (!pWin || !XScaleIsTopLevelWindow(pWin))
+    if (!XScaleIsManagedWindow(pWin))
         return;
     pScreen = pWin->drawable.pScreen;
     if (!pScreen)
         return;
 
     bw = wBorderWidth(pWin);
-    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+    XScaleGetWindowLogicalRect(pWin, NULL, NULL, &lw, &lh);
+    lx = pWin->drawable.x;
+    ly = pWin->drawable.y;
     box.x1 = (short) max(0, lx - bw);
     box.y1 = (short) max(0, ly - bw);
     box.x2 = (short) min((int) pScreen->width, lx + lw + bw);
@@ -304,115 +319,8 @@ XScaleGetCrtcLogicalRect(RRCrtcPtr crtc, BoxPtr box)
     RRCrtcGetScanoutSize(crtc, &w, &h);
     box->x1 = crtc->x;
     box->y1 = crtc->y;
-    box->x2 = crtc->x + w;
-    box->y2 = crtc->y + h;
-}
-
-Bool
-XScaleSetCrtcScale(RRCrtcPtr crtc, CARD16 num, CARD16 den)
-{
-    ScreenPtr pScreen;
-    rrScrPrivPtr pScrPriv;
-    ScaleScreenPtr ss;
-    int phys_w = 0, phys_h = 0;
-    int max_x = 0, max_y = 0;
-    Bool any_scaled = FALSE;
-
-    if (!crtc || num == 0 || den == 0)
-        return FALSE;
-
-    /* Clamp to [0.25x, 8.0x] to avoid extreme/degenerate allocations. */
-    if ((uint32_t) num * 4 < (uint32_t) den ||
-        (uint32_t) num > (uint32_t) den * 8)
-        return FALSE;
-
-    xscale_reduce(&num, &den);
-
-    pScreen = crtc->pScreen;
-    if (!pScreen)
-        return FALSE;
-    pScrPriv = rrGetScrPriv(pScreen);
-    if (!pScrPriv)
-        return FALSE;
-
-    crtc->scale_num = num;
-    crtc->scale_den = den;
-
-    if (crtc->mode) {
-        RRCrtcGetPhysicalScanoutSize(crtc, &phys_w, &phys_h);
-        crtc->logical_w = XScaleUnscaleDim(phys_w, num, den);
-        crtc->logical_h = XScaleUnscaleDim(phys_h, num, den);
-    } else {
-        crtc->logical_w = 0;
-        crtc->logical_h = 0;
-    }
-
-    ss = XScaleGetScreenPriv(pScreen);
-    if (ss && ss->sync_crtc)
-        ss->sync_crtc(pScreen, crtc);
-
-    RRCrtcChanged(crtc, TRUE);
-
-    for (int i = 0; i < pScrPriv->numCrtcs; i++) {
-        RRCrtcPtr c = pScrPriv->crtcs[i];
-        int cw = 0, ch = 0;
-        CARD16 cn = 1, cd = 1;
-
-        if (!c->mode)
-            continue;
-        XScaleGetCrtcScale(c, &cn, &cd);
-        if (cn != cd)
-            any_scaled = TRUE;
-        RRCrtcGetScanoutSize(c, &cw, &ch);
-        if (c->x + cw > max_x)
-            max_x = c->x + cw;
-        if (c->y + ch > max_y)
-            max_y = c->y + ch;
-    }
-
-    if (max_x > 0 && max_y > 0 && pScrPriv->rrScreenSetSize) {
-        int new_w = max_x;
-        int new_h = max_y;
-        CARD32 mmW, mmH;
-
-        if (pScrPriv->minWidth > 0 && new_w < pScrPriv->minWidth)
-            new_w = pScrPriv->minWidth;
-        if (pScrPriv->minHeight > 0 && new_h < pScrPriv->minHeight)
-            new_h = pScrPriv->minHeight;
-        if (pScrPriv->maxWidth > 0 && new_w > pScrPriv->maxWidth)
-            new_w = pScrPriv->maxWidth;
-        if (pScrPriv->maxHeight > 0 && new_h > pScrPriv->maxHeight)
-            new_h = pScrPriv->maxHeight;
-
-        if (any_scaled) {
-            mmW = (CARD32) ((double) new_w * 25.4 / 96.0 + 0.5);
-            mmH = (CARD32) ((double) new_h * 25.4 / 96.0 + 0.5);
-        } else {
-            mmW = (CARD32) ((double) new_w * 25.4 / 96.0 + 0.5);
-            mmH = (CARD32) ((double) new_h * 25.4 / 96.0 + 0.5);
-        }
-
-        if (new_w != pScreen->width || new_h != pScreen->height) {
-            RRScreenSizeSet(pScreen, (CARD16) new_w, (CARD16) new_h, mmW, mmH);
-        }
-    }
-
-    RRTellChanged(pScreen);
-    RRPointerScreenConfigured(pScreen);
-    XScaleRecomputeAllWindows(pScreen);
-
-    if (pScreen->GetScreenPixmap) {
-        PixmapPtr pRootPix = (*pScreen->GetScreenPixmap) (pScreen);
-        if (pRootPix) {
-            BoxRec box = { 0, 0, pScreen->width, pScreen->height };
-            RegionRec reg;
-            RegionInit(&reg, &box, 1);
-            DamageDamageRegion(&pRootPix->drawable, &reg);
-            RegionUninit(&reg);
-        }
-    }
-
-    return TRUE;
+    box->x2 = min(INT16_MAX, crtc->x + w);
+    box->y2 = min(INT16_MAX, crtc->y + h);
 }
 
 Bool
@@ -421,34 +329,39 @@ XScaleIsTopLevelWindow(WindowPtr pWin)
     return pWin && pWin->parent && !pWin->parent->parent;
 }
 
+/* A client that was a root child remains a scale boundary inside a WM
+ * frame. Ordinary subwindows stay in their parent's backing coordinates. */
+Bool
+XScaleIsManagedWindow(WindowPtr pWin)
+{
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+
+    return sw && pWin->parent && pWin->drawable.class != InputOnly &&
+           (XScaleIsTopLevelWindow(pWin) || sw->framed);
+}
+
 Bool
 XScaleIsScaledWindow(WindowPtr pWin)
 {
-    ScaleWindowPtr sw;
-
-    if (!XScaleIsTopLevelWindow(pWin))
-        return FALSE;
-    sw = XScaleGetWindowPriv(pWin);
-    if (!sw)
-        return FALSE;
-    return sw->scale_num != sw->scale_den;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+    return sw && sw->scale_num != sw->scale_den;
 }
 
 WindowPtr
 XScaleTopLevelAncestor(WindowPtr pWin)
 {
-    if (!pWin || !pWin->parent)
-        return NULL;
-    while (pWin->parent && pWin->parent->parent != NULL)
-        pWin = pWin->parent;
-    return pWin;
+    for (; pWin && pWin->parent; pWin = pWin->parent) {
+        if (XScaleIsTopLevelWindow(pWin) || XScaleIsScaledWindow(pWin))
+            return pWin;
+    }
+    return NULL;
 }
 
 void
 XScaleGetLogicalBorderExtent(WindowPtr pWin, BoxPtr out)
 {
-    int lx = 0, ly = 0, lw = 0, lh = 0;
     int bw = wBorderWidth(pWin);
+    int w, h;
 
     if (!out)
         return;
@@ -457,11 +370,11 @@ XScaleGetLogicalBorderExtent(WindowPtr pWin, BoxPtr out)
         return;
     }
 
-    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
-    out->x1 = (short) (lx - bw);
-    out->y1 = (short) (ly - bw);
-    out->x2 = (short) (lx + lw + bw);
-    out->y2 = (short) (ly + lh + bw);
+    XScaleGetWindowLogicalRect(pWin, NULL, NULL, &w, &h);
+    out->x1 = max(INT16_MIN, pWin->drawable.x - bw);
+    out->y1 = max(INT16_MIN, pWin->drawable.y - bw);
+    out->x2 = min(INT16_MAX, pWin->drawable.x + w + bw);
+    out->y2 = min(INT16_MAX, pWin->drawable.y + h + bw);
 }
 
 void
@@ -486,16 +399,15 @@ XScaleGetLogicalBorderSize(WindowPtr pWin, RegionPtr out)
         BoxPtr rects = RegionRects(shape);
         BoxRec *sboxes = calloc((size_t) n, sizeof(BoxRec));
         if (sboxes) {
-            int lx = 0, ly = 0, lw = 0, lh = 0;
+            int lx = pWin->drawable.x, ly = pWin->drawable.y;
             CARD16 wnum = 1, wden = 1;
             int count = 0;
-            XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
             XScaleGetWindowScale(pWin, &wnum, &wden);
             for (int i = 0; i < n; i++) {
-                int x1 = lx + XScaleRoundRatio(rects[i].x1, wden, wnum);
-                int y1 = ly + XScaleRoundRatio(rects[i].y1, wden, wnum);
-                int x2 = lx + XScaleRoundRatio(rects[i].x2, wden, wnum);
-                int y2 = ly + XScaleRoundRatio(rects[i].y2, wden, wnum);
+                int x1 = max(box.x1, lx + XScaleRoundRatio(rects[i].x1, wden, wnum));
+                int y1 = max(box.y1, ly + XScaleRoundRatio(rects[i].y1, wden, wnum));
+                int x2 = min(box.x2, lx + XScaleRoundRatio(rects[i].x2, wden, wnum));
+                int y2 = min(box.y2, ly + XScaleRoundRatio(rects[i].y2, wden, wnum));
                 if (x2 > x1 && y2 > y1)
                     sboxes[count++] = (BoxRec){ (short) x1, (short) y1, (short) x2, (short) y2 };
             }
@@ -510,6 +422,53 @@ XScaleGetLogicalBorderSize(WindowPtr pWin, RegionPtr out)
             free(sboxes);
         }
     }
+}
+
+/* First integer pointer position whose rounded backing coordinate is
+ * at or beyond edge. Match the half-away-from-zero rule in miXYToWindow. */
+static int
+logical_edge(int edge, CARD16 num, CARD16 den)
+{
+    int64_t v = (2 * (int64_t) edge - 1) * den;
+    int divisor = 2 * num;
+    return v > 0 ? (v + divisor - 1) / divisor : 1 - (-v + divisor - 1) / divisor;
+}
+
+RegionPtr
+XScaleConfinementRegion(WindowPtr win)
+{
+    WindowPtr top = XScaleTopLevelAncestor(win);
+    if (!top || !XScaleIsScaledWindow(top))
+        return &win->borderSize;
+
+    /* The sprite keeps a reference to its constraint across events. Give
+     * it window lifetime, just like the ordinary borderSize region. */
+    RegionPtr reg = &XScaleGetWindowPriv(win)->confine;
+    RegionUninit(reg);
+    XScaleGetLogicalBorderSize(top, reg);
+    RegionIntersect(reg, reg, &top->parent->winSize);
+    if (top == win)
+        return reg;
+
+    CARD16 num, den;
+    int x = top->drawable.x, y = top->drawable.y;
+    XScaleGetWindowScale(top, &num, &den);
+    BoxPtr rects = RegionRects(&win->borderSize);
+    int count = RegionNumRects(&win->borderSize);
+    BoxRec bounds = *RegionExtents(reg);
+    RegionRec child;
+    RegionNull(&child);
+    for (int i = 0; i < count; i++) {
+        int x1 = max(bounds.x1, x + logical_edge(rects[i].x1 - x, num, den));
+        int y1 = max(bounds.y1, y + logical_edge(rects[i].y1 - y, num, den));
+        int x2 = min(bounds.x2, x + logical_edge(rects[i].x2 - x, num, den));
+        int y2 = min(bounds.y2, y + logical_edge(rects[i].y2 - y, num, den));
+        if (x1 < x2 && y1 < y2)
+            pixman_region_union_rect(&child, &child, x1, y1, x2 - x1, y2 - y1);
+    }
+    RegionIntersect(reg, reg, &child);
+    RegionUninit(&child);
+    return reg;
 }
 
 void
@@ -543,33 +502,29 @@ XScaleRootToWindowCoords(WindowPtr pWin, double root_x, double root_y,
 }
 
 void
+XScaleWindowToRootPoint(WindowPtr win, double x, double y,
+                        double *rx, double *ry)
+{
+    WindowPtr top = XScaleTopLevelAncestor(win);
+
+    *rx = x + (win ? win->drawable.x : 0);
+    *ry = y + (win ? win->drawable.y : 0);
+    if (top && XScaleIsScaledWindow(top)) {
+        CARD16 num, den;
+        XScaleGetWindowScale(top, &num, &den);
+        *rx = top->drawable.x + (*rx - top->drawable.x) * den / num;
+        *ry = top->drawable.y + (*ry - top->drawable.y) * den / num;
+    }
+}
+
+void
 XScaleWindowToRootCoords(WindowPtr pWin, int win_x, int win_y,
                          int *root_x, int *root_y)
 {
-    WindowPtr pTop = XScaleTopLevelAncestor(pWin);
-    CARD16 wnum = 1, wden = 1;
-
-    if (!pWin) {
-        if (root_x) *root_x = win_x;
-        if (root_y) *root_y = win_y;
-        return;
-    }
-
-    if (!pTop || !XScaleIsScaledWindow(pTop)) {
-        if (root_x) *root_x = pWin->drawable.x + win_x;
-        if (root_y) *root_y = pWin->drawable.y + win_y;
-        return;
-    }
-
-    XScaleGetWindowScale(pTop, &wnum, &wden);
-    if (root_x) {
-        int rel_top_x = (pWin->drawable.x - pTop->drawable.x) + win_x;
-        *root_x = pTop->drawable.x + XScaleRoundRatio(rel_top_x, wden, wnum);
-    }
-    if (root_y) {
-        int rel_top_y = (pWin->drawable.y - pTop->drawable.y) + win_y;
-        *root_y = pTop->drawable.y + XScaleRoundRatio(rel_top_y, wden, wnum);
-    }
+    double rx, ry;
+    XScaleWindowToRootPoint(pWin, win_x, win_y, &rx, &ry);
+    if (root_x) *root_x = llround(rx);
+    if (root_y) *root_y = llround(ry);
 }
 
 void
@@ -610,33 +565,49 @@ XScaleAdjustDeliveredEvent(ClientPtr client, const xEvent *src,
 
     if (evtype == ConfigureNotify) {
         WindowPtr pWin = NULL;
-        if (dixLookupWindow(&pWin, src->u.configureNotify.window, serverClient,
-                            DixGetAttrAccess) == Success &&
-            pWin && XScaleIsTopLevelWindow(pWin)) {
-            ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
-            if (sw && (sw->scale_num != sw->scale_den || sw->mode == XSCALE_MODE_CLIENT_VIRT) &&
-                dst_buf_bytes >= sizeof(xEvent)) {
+        Bool synthetic = src->u.u.type & 0x80;
+        if (dst_buf_bytes < sizeof(xEvent) ||
+            dixLookupWindow(&pWin, src->u.configureNotify.window, serverClient,
+                            DixGetAttrAccess) != Success)
+            return;
+        if (!pWin->parent) {
+            XScaleGetClientScale(client, &vnum, &vden);
+            if (vnum != vden) {
                 *dst_buf = *src;
-                if (XScaleClientUsesBackingCoords(client, pWin)) {
-                    dst_buf->u.configureNotify.width = pWin->drawable.width;
-                    dst_buf->u.configureNotify.height = pWin->drawable.height;
-                    if (sw->mode == XSCALE_MODE_CLIENT_VIRT) {
-                        int x = dst_buf->u.configureNotify.x;
-                        int y = dst_buf->u.configureNotify.y;
-                        XScaleScaleClientPoint(client, &x, &y);
-                        dst_buf->u.configureNotify.x = (INT16) x;
-                        dst_buf->u.configureNotify.y = (INT16) y;
-                    }
-                } else {
-                    int lx = 0, ly = 0, lw = 0, lh = 0;
-                    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
-                    dst_buf->u.configureNotify.x = (INT16) lx;
-                    dst_buf->u.configureNotify.y = (INT16) ly;
-                    dst_buf->u.configureNotify.width = (CARD16) lw;
-                    dst_buf->u.configureNotify.height = (CARD16) lh;
-                }
+                dst_buf->u.configureNotify.width =
+                    XScaleScaleDim(src->u.configureNotify.width, vnum, vden);
+                dst_buf->u.configureNotify.height =
+                    XScaleScaleDim(src->u.configureNotify.height, vnum, vden);
                 *out = dst_buf;
             }
+        } else if (XScaleIsManagedWindow(pWin)) {
+            ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+            Bool backing = XScaleClientUsesBackingCoords(client, pWin);
+
+            if (sw->mode == XSCALE_MODE_LEGACY_1X || (synthetic && !backing))
+                return;
+
+            /* ConfigureWindow sends the *new* backing dimensions before
+             * ResizeWindow updates the drawable. Keep the exact request for
+             * the owner, including odd sizes at fractional scales. */
+            *dst_buf = *src;
+            if (!backing) {
+                dst_buf->u.configureNotify.width = sw->logical_w;
+                dst_buf->u.configureNotify.height = sw->logical_h;
+            } else if (synthetic && src->u.configureNotify.width == sw->logical_w &&
+                       src->u.configureNotify.height == sw->logical_h) {
+                /* ICCCM notifications use the root position supplied by
+                 * the WM, even when the client lives inside a frame. */
+                dst_buf->u.configureNotify.width = pWin->drawable.width;
+                dst_buf->u.configureNotify.height = pWin->drawable.height;
+            }
+            if (backing && sw->mode == XSCALE_MODE_CLIENT_VIRT) {
+                int x = src->u.configureNotify.x, y = src->u.configureNotify.y;
+                XScaleScaleClientPoint(client, &x, &y);
+                dst_buf->u.configureNotify.x = x;
+                dst_buf->u.configureNotify.y = y;
+            }
+            *out = dst_buf;
         }
         return;
     }
@@ -670,13 +641,16 @@ XScaleAdjustDeliveredEvent(ClientPtr client, const xEvent *src,
         const xGenericEvent *ge = (const xGenericEvent *) src;
         if (ge->extension == EXTENSION_MAJOR_XINPUT) {
             size_t total_len = sizeof(xGenericEvent) + (size_t) ge->length * 4;
-            if (total_len <= dst_buf_bytes) {
+            if (total_len >= sizeof(xXIDeviceEvent) && total_len <= dst_buf_bytes) {
                 if (ge->evtype == XI_Motion || ge->evtype == XI_ButtonPress ||
                     ge->evtype == XI_ButtonRelease || ge->evtype == XI_KeyPress ||
                     ge->evtype == XI_KeyRelease || ge->evtype == XI_TouchBegin ||
                     ge->evtype == XI_TouchUpdate || ge->evtype == XI_TouchEnd ||
                     ge->evtype == XI_Enter || ge->evtype == XI_Leave ||
-                    ge->evtype == XI_FocusIn || ge->evtype == XI_FocusOut) {
+                    ge->evtype == XI_FocusIn || ge->evtype == XI_FocusOut ||
+                    ge->evtype == XI_GesturePinchBegin || ge->evtype == XI_GesturePinchUpdate ||
+                    ge->evtype == XI_GesturePinchEnd || ge->evtype == XI_GestureSwipeBegin ||
+                    ge->evtype == XI_GestureSwipeUpdate || ge->evtype == XI_GestureSwipeEnd) {
                     memcpy(dst_buf, src, total_len);
                     xXIDeviceEvent *de = (xXIDeviceEvent *) dst_buf;
                     de->root_x = (FP1616) llround((double) de->root_x * (double) vnum / (double) vden);
@@ -696,45 +670,229 @@ XScaleAdjustDeliveredEvent(ClientPtr client, const xEvent *src,
     }
 }
 
-void
-XScaleApplyBackingSize(WindowPtr pWin)
+/* A scaled drawable must never draw directly into the logical root or
+ * its WM frame. Own one redirect independently of any compositor and of
+ * parent redirection, which Composite drops during reparenting. */
+int
+XScaleEnsureRedirect(WindowPtr pWin)
 {
-    ScreenPtr pScreen;
-    ScaleWindowPtr sw;
-    int bw, lx, ly, lw, lh;
-    CARD16 snum = 1, sden = 1;
-    unsigned int new_bw, new_bh;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+    ScaleScreenPtr ss = XScaleGetScreenPriv(pWin->drawable.pScreen);
 
-    if (!pWin || !XScaleIsTopLevelWindow(pWin) || pWin->drawable.class == InputOnly)
-        return;
+    if (!sw || !ss || !ss->enable_auto_redirect)
+        return BadMatch;
+    if (sw->owns_redirect)
+        return Success;
+    int rc = compRedirectForScale(pWin, TRUE);
+    if (rc == Success)
+        sw->owns_redirect = TRUE;
+    return rc;
+}
 
-    sw = XScaleGetWindowPriv(pWin);
-    if (!sw || sw->updating)
-        return;
+/* Inverting a rounded logical mode does not always recover the original
+ * size. Use the exact scanout dimensions for an automatic fullscreen
+ * backing so a client can submit a native Present pixmap. */
+void
+XScaleFitFullscreen(WindowPtr win, RRCrtcPtr crtc, int x, int y, int w, int h,
+                    int *width, int *height)
+{
+    if (crtc && crtc->mode && crtc->scale_num != crtc->scale_den &&
+        x + win->parent->drawable.x == crtc->x && y + win->parent->drawable.y == crtc->y &&
+        w == crtc->logical_w && h == crtc->logical_h)
+        RRCrtcGetPhysicalScanoutSize(crtc, width, height);
+}
 
+int
+XScaleChangeWindowMode(WindowPtr pWin, CARD8 mode, CARD16 num, CARD16 den)
+{
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+    ScreenPtr screen = pWin->drawable.pScreen;
+    RRCrtcPtr crtc = NULL;
+    Bool automatic = mode == XSCALE_MODE_AWARE && !num && !den;
+    int x, y, w, h, bw = wBorderWidth(pWin);
+    int rc;
+
+    if (!XScaleIsManagedWindow(pWin))
+        return BadMatch;
     XScaleEnsureWindowLogicalInit(pWin);
-    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
-    XScaleGetWindowScale(pWin, &snum, &sden);
+    XScaleGetWindowLogicalRect(pWin, &x, &y, &w, &h);
+    if (mode == XSCALE_MODE_LEGACY_1X) {
+        num = den = 1;
+    } else if (automatic) {
+        crtc = XScalePickCrtc(pWin, x, y, w, h);
+        XScaleGetCrtcScale(crtc, &num, &den);
+    } else if (mode == XSCALE_MODE_CLIENT_VIRT && !num && !den) {
+        XScaleGetClientScale(dixClientForWindow(pWin), &num, &den);
+    }
+    if (!XScaleNormalize(&num, &den))
+        return BadValue;
 
-    new_bw = (unsigned int) XScaleScaleDim(lw, snum, sden);
-    new_bh = (unsigned int) XScaleScaleDim(lh, snum, sden);
-    if (new_bw == pWin->drawable.width && new_bh == pWin->drawable.height)
-        return;
+    CARD16 fixed_num = automatic ? 0 : num;
+    CARD16 fixed_den = automatic ? 0 : den;
+    /* A traditional compositor interprets the named pixmap as a logical
+     * window. Keep the requested policy and restore it when it lets go. */
+    if (sw->manual_redirect) {
+        crtc = NULL;
+        num = den = 1;
+    }
+    RRCrtc owner = crtc ? crtc->id : None;
+    Bool changed = num != sw->scale_num || den != sw->scale_den;
+    Bool notify = changed || owner != sw->owner_crtc;
+    int new_w = changed ? XScaleScaleDim(w, num, den) : pWin->drawable.width;
+    int new_h = changed ? XScaleScaleDim(h, num, den) : pWin->drawable.height;
+    if (automatic && !bw)
+        XScaleFitFullscreen(pWin, crtc, x, y, w, h, &new_w, &new_h);
+    Bool resize = new_w != pWin->drawable.width || new_h != pWin->drawable.height;
 
-    pScreen = pWin->drawable.pScreen;
-    bw = wBorderWidth(pWin);
-    sw->updating = TRUE;
+    if (new_w + 2 * bw > INT16_MAX || new_h + 2 * bw > INT16_MAX)
+        return BadAlloc;
+    Bool had_redirect = sw->owns_redirect;
+    if (fixed_num != fixed_den || automatic) {
+        rc = XScaleEnsureRedirect(pWin);
+        if (rc != Success)
+            return rc;
+    }
+    /* Allocate the new pixmap before publishing the new scale. */
+    if (resize && screen->ConfigNotify) {
+        rc = screen->ConfigNotify(pWin, x, y, new_w, new_h, bw, pWin->nextSib);
+        if (rc != Success) {
+            if (!had_redirect && sw->owns_redirect) {
+                compRedirectForScale(pWin, FALSE);
+                sw->owns_redirect = FALSE;
+            }
+            return rc;
+        }
+    }
 
-    if (pScreen->ConfigNotify)
-        (*pScreen->ConfigNotify) (pWin, lx, ly, new_bw, new_bh, bw, pWin->nextSib);
+    sw->fixed_num = fixed_num;
+    sw->fixed_den = fixed_den;
+    sw->scale_num = num;
+    sw->scale_den = den;
+    sw->mode = mode;
+    sw->auto_scale = automatic;
+    sw->owner_crtc = owner;
+    if (resize)
+        screen->ResizeWindow(pWin, x, y, new_w, new_h, pWin->nextSib);
+    if (!automatic && fixed_num == fixed_den && sw->owns_redirect) {
+        compRedirectForScale(pWin, FALSE);
+        sw->owns_redirect = FALSE;
+    }
+    if (changed)
+        CheckCursorConfinement(pWin);
+    if (notify || resize)
+        XScaleSendNotify(pWin, crtc);
+    return Success;
+}
 
-    if (pScreen->ResizeWindow)
-        (*pScreen->ResizeWindow) (pWin, lx, ly, new_bw, new_bh, pWin->nextSib);
+typedef struct {
+    WindowPtr win;
+    CARD16 num, den;
+    CARD8 mode;
+    CARD16 width, height;
+} WindowPolicy;
 
-    if (XScaleBypassRootComposite(pScreen))
-        XScaleReportWindowLogicalRect(pWin);
+typedef struct {
+    ClientPtr client;
+    CARD16 num, den;
+    size_t count, capacity;
+    WindowPolicy *windows;
+} ClientScaleChange;
 
-    sw->updating = FALSE;
+static int
+collect_client_window(WindowPtr win, void *data)
+{
+    ClientScaleChange *change = data;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(win);
+
+    if (!sw)
+        return WT_DONTWALKCHILDREN;
+    if (XScaleIsManagedWindow(win) && dixClientForWindow(win) == change->client) {
+        int w, h, border = 2 * wBorderWidth(win);
+        XScaleGetWindowLogicalRect(win, NULL, NULL, &w, &h);
+        if (XScaleScaleDim(w, change->num, change->den) + border > INT16_MAX ||
+            XScaleScaleDim(h, change->num, change->den) + border > INT16_MAX)
+            return WT_STOPWALKING;
+        if (change->count == change->capacity) {
+            size_t capacity = change->capacity ? change->capacity * 2 : 8;
+            WindowPolicy *windows = reallocarray(change->windows, capacity,
+                                                  sizeof(*windows));
+            if (!windows)
+                return WT_STOPWALKING;
+            change->capacity = capacity;
+            change->windows = windows;
+        }
+        change->windows[change->count++] = (WindowPolicy) {
+            win, sw->fixed_num, sw->fixed_den, sw->mode,
+            win->drawable.width, win->drawable.height
+        };
+    }
+    return !win->parent || sw->has_framed_children ?
+           WT_WALKCHILDREN : WT_DONTWALKCHILDREN;
+}
+
+/* A virtualized legacy client does not subscribe to XScaleNotify. Only its
+ * view of the window changed, so keep the WM out of this resize cycle. */
+static void
+notify_backing_size(WindowPtr win)
+{
+    int bw = wBorderWidth(win);
+    xEvent event = {
+        .u.configureNotify.event = win->drawable.id,
+        .u.configureNotify.window = win->drawable.id,
+        .u.configureNotify.aboveSibling = win->nextSib ? win->nextSib->drawable.id : None,
+        .u.configureNotify.x = win->origin.x - bw,
+        .u.configureNotify.y = win->origin.y - bw,
+        .u.configureNotify.width = win->drawable.width,
+        .u.configureNotify.height = win->drawable.height,
+        .u.configureNotify.borderWidth = bw,
+        .u.configureNotify.override = win->overrideRedirect
+    };
+    event.u.u.type = ConfigureNotify;
+    TryClientEvents(dixClientForWindow(win), NULL, &event, 1,
+                    win->eventMask, StructureNotifyMask, NULL);
+}
+
+/* Include managed clients below WM decorations. Validate all dimensions
+ * before resizing anything, and publish the connection scale last. */
+int
+XScaleSetClientScale(ClientPtr client, CARD16 num, CARD16 den)
+{
+    ClientScaleChange change = { .client = client, .num = num, .den = den };
+    ScaleClientPtr sc = XScaleGetClientPriv(client);
+    CARD8 mode = num == den ? XSCALE_MODE_LEGACY_1X : XSCALE_MODE_CLIENT_VIRT;
+    int rc = Success;
+
+    if (!sc || client == serverClient)
+        return BadMatch;
+    for (int i = 0; i < screenInfo.numScreens; i++) {
+        ScreenPtr screen = screenInfo.screens[i];
+        if (screen->root && WalkTree(screen, collect_client_window, &change) == WT_STOPWALKING) {
+            rc = BadAlloc;
+            goto out;
+        }
+    }
+    for (size_t i = 0; i < change.count; i++) {
+        rc = XScaleChangeWindowMode(change.windows[i].win, mode, num, den);
+        if (rc != Success) {
+            while (i) {
+                WindowPolicy *old = &change.windows[--i];
+                XScaleChangeWindowMode(old->win, old->mode, old->num, old->den);
+            }
+            goto out;
+        }
+    }
+    Bool changed = sc->virt_num != num || sc->virt_den != den;
+    sc->virt_num = num;
+    sc->virt_den = den;
+    for (size_t i = 0; i < change.count; i++) {
+        WindowPolicy *old = &change.windows[i];
+        if (changed || old->width != old->win->drawable.width ||
+            old->height != old->win->drawable.height)
+            notify_backing_size(old->win);
+    }
+ out:
+    free(change.windows);
+    return rc;
 }
 
 void
@@ -762,7 +920,7 @@ XScaleGetWindowLogicalRect(WindowPtr pWin, int *x, int *y, int *w, int *h)
     if (!pWin)
         return;
     sw = XScaleGetWindowPriv(pWin);
-    if (sw && sw->logical_valid && XScaleIsTopLevelWindow(pWin)) {
+    if (sw && sw->logical_valid && XScaleIsManagedWindow(pWin)) {
         if (x) *x = sw->logical_x;
         if (y) *y = sw->logical_y;
         if (w) *w = sw->logical_w;
@@ -827,7 +985,7 @@ XScaleClientUsesBackingCoords(ClientPtr client, WindowPtr pWin)
     ScaleWindowPtr sw;
     ScaleClientPtr sc;
 
-    if (!client || !pWin || !XScaleIsTopLevelWindow(pWin))
+    if (!client || !XScaleIsManagedWindow(pWin))
         return FALSE;
 
     sc = XScaleGetClientPriv(client);
@@ -847,23 +1005,24 @@ XScaleClientUsesBackingCoords(ClientPtr client, WindowPtr pWin)
     return FALSE;
 }
 
-static RRCrtcPtr
-xscale_pick_crtc_for_window(WindowPtr pWin, ScaleWindowPtr sw)
+RRCrtcPtr
+XScalePickCrtc(WindowPtr pWin, int lx, int ly, int lw, int lh)
 {
     ScreenPtr pScreen = pWin->drawable.pScreen;
     rrScrPrivPtr pScrPriv = rrGetScrPriv(pScreen);
-    int lx, ly, lw, lh;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
     int cx_mid, cy_mid;
     RRCrtcPtr best_crtc = NULL;
     int64_t best_area = 0;
     int64_t owner_area = 0;
-    Bool owner_valid = FALSE;
+    RRCrtcPtr owner = NULL;
     Bool best_has_center = FALSE;
 
     if (!pScrPriv || pScrPriv->numCrtcs == 0)
         return NULL;
 
-    XScaleGetWindowLogicalRect(pWin, &lx, &ly, &lw, &lh);
+    lx += pWin->parent->drawable.x;
+    ly += pWin->parent->drawable.y;
     cx_mid = lx + lw / 2;
     cy_mid = ly + lh / 2;
 
@@ -889,8 +1048,8 @@ xscale_pick_crtc_for_window(WindowPtr pWin, ScaleWindowPtr sw)
         has_center = (cx_mid >= cbox.x1 && cx_mid < cbox.x2 &&
                       cy_mid >= cbox.y1 && cy_mid < cbox.y2);
 
-        if (crtc == sw->owner_crtc) {
-            owner_valid = TRUE;
+        if (crtc->id == sw->owner_crtc) {
+            owner = crtc;
             owner_area = area;
         }
 
@@ -903,8 +1062,8 @@ xscale_pick_crtc_for_window(WindowPtr pWin, ScaleWindowPtr sw)
 
     if (!best_crtc) {
         /* Window is completely offscreen relative to active CRTCs: keep owner or pick first active. */
-        if (owner_valid)
-            return sw->owner_crtc;
+        if (owner)
+            return owner;
         for (int i = 0; i < pScrPriv->numCrtcs; i++) {
             if (pScrPriv->crtcs[i]->mode)
                 return pScrPriv->crtcs[i];
@@ -912,10 +1071,10 @@ xscale_pick_crtc_for_window(WindowPtr pWin, ScaleWindowPtr sw)
         return NULL;
     }
 
-    if (owner_valid && sw->owner_crtc != best_crtc && owner_area > 0) {
+    if (owner && owner != best_crtc && owner_area > 0) {
         /* Apply 25% area + center hysteresis before switching monitors. */
         if (!best_has_center || best_area * 4 <= owner_area * 5)
-            return sw->owner_crtc;
+            return owner;
     }
 
     return best_crtc;
@@ -956,132 +1115,87 @@ XScaleSendNotify(WindowPtr pWin, RRCrtcPtr crtc)
 void
 XScaleUpdateWindowScaleForPosition(WindowPtr pWin)
 {
-    ScaleWindowPtr sw;
-    RRCrtcPtr crtc;
-    CARD16 target_num = 1, target_den = 1;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
 
-    if (!XScaleIsTopLevelWindow(pWin))
-        return;
-    if (pWin->drawable.class == InputOnly)
-        return;
+    if (sw && sw->auto_scale && XScaleIsManagedWindow(pWin))
+        XScaleChangeWindowMode(pWin, XSCALE_MODE_AWARE, 0, 0);
+}
 
-    sw = XScaleGetWindowPriv(pWin);
-    if (!sw)
-        return;
+static int
+update_framed_window(WindowPtr win, void *data)
+{
+    ScaleWindowPtr sw = XScaleGetWindowPriv(win);
 
-    XScaleEnsureWindowLogicalInit(pWin);
+    if (sw->framed)
+        XScaleUpdateWindowScaleForPosition(win);
+    return sw->has_framed_children ? WT_WALKCHILDREN : WT_DONTWALKCHILDREN;
+}
 
-    if (sw->mode != XSCALE_MODE_AWARE || !sw->auto_scale)
-        return;
+void
+XScaleUpdateFramedWindows(WindowPtr pWin)
+{
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
 
-    crtc = xscale_pick_crtc_for_window(pWin, sw);
-    if (crtc)
-        XScaleGetCrtcScale(crtc, &target_num, &target_den);
-
-    if (sw->owner_crtc != crtc ||
-        sw->scale_num != target_num ||
-        sw->scale_den != target_den) {
-        sw->owner_crtc = crtc;
-        sw->scale_num = target_num;
-        sw->scale_den = target_den;
-        XScaleApplyBackingSize(pWin);
-        XScaleSendNotify(pWin, crtc);
-    }
+    /* Run only once the parent's move/resize and clip validation have
+     * finished. A nested resize from WindowPosition corrupts valdata. */
+    if (sw && sw->has_framed_children)
+        TraverseTree(pWin, update_framed_window, NULL);
 }
 
 void
 XScaleRecomputeAllWindows(ScreenPtr pScreen)
 {
-    WindowPtr pRoot;
-
-    if (!pScreen || !pScreen->root)
-        return;
-    pRoot = pScreen->root;
-    for (WindowPtr pWin = pRoot->firstChild; pWin; pWin = pWin->nextSib)
-        XScaleUpdateWindowScaleForPosition(pWin);
-}
-
-void
-XScaleFallbackLegacyRedirect(ScreenPtr pScreen, ClientPtr client)
-{
-    ScaleClientPtr sc;
-
     if (!pScreen || !pScreen->root || !XScaleIsEnabled(pScreen))
         return;
 
-    sc = XScaleGetClientPriv(client);
-    if (sc && sc->is_compositor)
-        return;
+    refresh_scanout(pScreen, XScaleGetScreenPriv(pScreen));
+    for (WindowPtr win = pScreen->root->firstChild; win; win = win->nextSib) {
+        XScaleUpdateWindowScaleForPosition(win);
+        XScaleUpdateFramedWindows(win);
+    }
+}
 
-    /* A legacy external compositor (e.g. picom) took Manual redirect:
-     * reset scaled top-level windows to 1/1 so legacy compositing stays intact. */
-    for (WindowPtr pWin = pScreen->root->firstChild; pWin; pWin = pWin->nextSib) {
-        ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
-        if (!sw || (sw->scale_num == sw->scale_den && sw->mode == XSCALE_MODE_LEGACY_1X))
-            continue;
-        sw->mode = XSCALE_MODE_LEGACY_1X;
-        sw->auto_scale = FALSE;
-        sw->scale_num = 1;
-        sw->scale_den = 1;
-        XScaleApplyBackingSize(pWin);
+void
+XScaleSetManualRedirect(WindowPtr win, ClientPtr client)
+{
+    ScaleWindowPtr sw = XScaleGetWindowPriv(win);
+    ScaleScreenPtr ss = XScaleGetScreenPriv(win->drawable.pScreen);
+    Bool manual = client && ss && ss->compositor_client != client;
+
+    if (!sw || sw->manual_redirect == manual)
+        return;
+    sw->manual_redirect = manual;
+    if (sw->mode != XSCALE_MODE_LEGACY_1X && XScaleIsManagedWindow(win)) {
+        int w = win->drawable.width, h = win->drawable.height;
+        if (XScaleChangeWindowMode(win, sw->mode, sw->fixed_num, sw->fixed_den) == Success &&
+            sw->mode == XSCALE_MODE_CLIENT_VIRT &&
+            (w != win->drawable.width || h != win->drawable.height))
+            notify_backing_size(win);
     }
 }
 
 void
 XScaleHandleReparent(WindowPtr pWin, WindowPtr pPriorParent)
 {
-    ScaleWindowPtr sw;
-    ScreenPtr pScreen;
-    int bw;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
+    WindowPtr parent = pWin->parent;
 
-    if (!pWin || !pWin->parent)
+    if (!sw || !parent || pWin->drawable.class == InputOnly)
         return;
 
-    sw = XScaleGetWindowPriv(pWin);
-    if (!sw)
-        return;
+    sw->framed = parent->parent && (sw->framed || !pPriorParent->parent);
+    if (sw->framed || sw->has_framed_children) {
+        for (WindowPtr ancestor = parent; ancestor && ancestor->parent;
+             ancestor = ancestor->parent)
+            XScaleGetWindowPriv(ancestor)->has_framed_children = TRUE;
+    }
 
-    pScreen = pWin->drawable.pScreen;
-    bw = wBorderWidth(pWin);
-
-    /* If reparented into a non-root WM frame, revert backing scale to 1/1
-     * and restore logical pixel dimensions so child window stays consistent
-     * with the parent frame clipList. */
-    if (pWin->parent->parent != NULL) {
-        BOOL need_resize = sw->logical_valid &&
-            (pWin->drawable.width != (unsigned short) sw->logical_w ||
-             pWin->drawable.height != (unsigned short) sw->logical_h);
-        int rel_x = pWin->drawable.x - pWin->parent->drawable.x - bw;
-        int rel_y = pWin->drawable.y - pWin->parent->drawable.y - bw;
-        unsigned int lw = need_resize ? (unsigned int) sw->logical_w : pWin->drawable.width;
-        unsigned int lh = need_resize ? (unsigned int) sw->logical_h : pWin->drawable.height;
-
-        sw->mode = XSCALE_MODE_LEGACY_1X;
-        sw->auto_scale = FALSE;
-        sw->owner_crtc = NULL;
-        sw->scale_num = 1;
-        sw->scale_den = 1;
-        sw->logical_valid = FALSE;
-
-        if (need_resize && pWin->drawable.class != InputOnly && !sw->updating) {
-            sw->updating = TRUE;
-            if (pScreen->ConfigNotify)
-                (*pScreen->ConfigNotify) (pWin, rel_x, rel_y, lw, lh, bw, pWin->nextSib);
-            if (pScreen->ResizeWindow)
-                (*pScreen->ResizeWindow) (pWin, rel_x, rel_y, lw, lh, pWin->nextSib);
-            sw->updating = FALSE;
-        }
-    } else {
-        int rel_x = pWin->drawable.x - pWin->parent->drawable.x - bw;
-        int rel_y = pWin->drawable.y - pWin->parent->drawable.y - bw;
-        if (!sw->logical_valid) {
-            sw->logical_w = pWin->drawable.width;
-            sw->logical_h = pWin->drawable.height;
-            sw->logical_valid = TRUE;
-        }
-        sw->logical_x = rel_x;
-        sw->logical_y = rel_y;
-        XScaleUpdateWindowScaleForPosition(pWin);
+    if (XScaleIsManagedWindow(pWin)) {
+        XScaleEnsureWindowLogicalInit(pWin);
+        sw->logical_x = pWin->origin.x - wBorderWidth(pWin);
+        sw->logical_y = pWin->origin.y - wBorderWidth(pWin);
+        if (sw->mode != XSCALE_MODE_LEGACY_1X)
+            XScaleChangeWindowMode(pWin, sw->mode, sw->fixed_num, sw->fixed_den);
     }
 }
 
@@ -1172,17 +1286,29 @@ XScaleRegisterCompositor(ClientPtr client, WindowPtr pRoot, Bool enable)
         return FALSE;
 
     if (enable) {
-        if (ss->compositor_client && ss->compositor_client != client)
+        if (!ss->present_crtc || (ss->compositor_client && ss->compositor_client != client))
             return FALSE;
         ss->compositor_client = client;
-        ss->composite_bypass_root = TRUE;
+        if (!refresh_scanout(pScreen, ss)) {
+            ss->compositor_client = NULL;
+            return FALSE;
+        }
         sc->is_compositor = TRUE;
+        /* Retire any direct Present scanout before the compositor takes over. */
+        present_check_flips(pRoot);
+        XScaleDamageScreen(pScreen);
     } else {
         if (ss->compositor_client != client)
             return FALSE;
         ss->compositor_client = NULL;
-        ss->composite_bypass_root = ss->builtin_scanout_active;
+        refresh_scanout(pScreen, ss);
+        XScaleDamageScreen(pScreen);
         sc->is_compositor = FALSE;
+        for (int i = 0; i < screenInfo.numScreens; i++) {
+            ScaleScreenPtr other = XScaleGetScreenPriv(screenInfo.screens[i]);
+            if (other && other->compositor_client == client)
+                sc->is_compositor = TRUE;
+        }
     }
     return TRUE;
 }
@@ -1210,6 +1336,13 @@ XScaleDispatchPresentCrtcPixmap(ClientPtr client,
     if (!ss->present_crtc)
         return BadImplementation;
 
+    int w, h;
+    RRCrtcGetPhysicalScanoutSize(crtc, &w, &h);
+    if (!crtc->mode || RRCrtcIsLeased(crtc) || pixmap->drawable.pScreen != pScreen ||
+        pixmap->drawable.width != w || pixmap->drawable.height != h ||
+        pixmap->drawable.depth != pScreen->rootDepth)
+        return BadMatch;
+
     if (!ss->present_crtc(pScreen, crtc, pixmap, damage, in_fence_fd,
                           target_msc, out_fence_fd))
         return BadMatch;
@@ -1220,6 +1353,7 @@ XScaleDispatchPresentCrtcPixmap(ClientPtr client,
 static void
 xscale_hook_window_destroy(CallbackListPtr *pcbl, ScreenPtr pScreen, WindowPtr pWin)
 {
+    RegionUninit(&XScaleGetWindowPriv(pWin)->confine);
     XScaleRemoveWindowSubscribers(pWin);
 }
 
@@ -1227,9 +1361,14 @@ static void
 xscale_hook_window_position(CallbackListPtr *pcbl, ScreenPtr pScreen,
                             XorgScreenWindowPositionParamRec *param)
 {
-    if (!param || !param->window)
-        return;
-    XScaleUpdateWindowScaleForPosition(param->window);
+    WindowPtr win = param->window;
+    ScaleWindowPtr sw = XScaleGetWindowPriv(win);
+
+    /* Gravity and reparenting can move a child without ConfigureWindow. */
+    if (sw && sw->logical_valid && win->parent) {
+        sw->logical_x = win->origin.x - wBorderWidth(win);
+        sw->logical_y = win->origin.y - wBorderWidth(win);
+    }
 }
 
 static void
@@ -1238,10 +1377,10 @@ xscale_hook_screen_close(CallbackListPtr *pcbl, ScreenPtr pScreen, void *unused)
     ScaleScreenPtr ss = XScaleGetScreenPriv(pScreen);
     if (ss) {
         ss->compositor_client = NULL;
-        ss->composite_bypass_root = FALSE;
-        ss->builtin_scanout_active = FALSE;
+        ss->builtin_scanout = FALSE;
         ss->auto_redirect_done = FALSE;
         ss->sync_crtc = NULL;
+        ss->choose_crtc_scale = NULL;
         ss->enable_auto_redirect = NULL;
         ss->present_crtc = NULL;
     }
@@ -1283,9 +1422,10 @@ xscale_hook_client_state(CallbackListPtr *pcbl, void *unused, void *call_data)
         ScaleScreenPtr ss = XScaleGetScreenPriv(pScreen);
         if (ss && ss->compositor_client == client) {
             ss->compositor_client = NULL;
-            ss->composite_bypass_root = ss->builtin_scanout_active;
-            if (pScreen->root)
-                DamageDamageRegion(&pScreen->root->drawable, &pScreen->root->winSize);
+            if (pScreen->root) {
+                refresh_scanout(pScreen, ss);
+                XScaleDamageScreen(pScreen);
+            }
         }
     }
     sc->is_compositor = FALSE;
@@ -1294,7 +1434,8 @@ xscale_hook_client_state(CallbackListPtr *pcbl, void *unused, void *call_data)
 void
 XScaleExtensionInit(void)
 {
-    if (noXScaleExtension)
+    if (noXScaleExtension || noRRExtension || noCompositeExtension ||
+        noRenderExtension || noDamageExtension)
         return;
 
     if (!dixRegisterPrivateKey(&xscaleScreenPrivKeyRec, PRIVATE_SCREEN,

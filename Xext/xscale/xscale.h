@@ -23,7 +23,7 @@ extern DevPrivateKeyRec xscaleScreenPrivKeyRec;
 extern DevPrivateKeyRec xscaleWindowPrivKeyRec;
 extern DevPrivateKeyRec xscaleClientPrivKeyRec;
 
-void XScaleSendNotify(WindowPtr pWin, RRCrtcPtr crtc);
+int XScaleSetClientScale(ClientPtr client, CARD16 num, CARD16 den);
 int XScaleAddSubscriber(ClientPtr client, WindowPtr pWin, CARD32 mask);
 void XScaleRemoveWindowSubscribers(WindowPtr pWin);
 Bool XScaleRegisterCompositor(ClientPtr client, WindowPtr pRoot, Bool enable);

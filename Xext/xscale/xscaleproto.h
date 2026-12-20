@@ -9,7 +9,7 @@
 
 #define XSCALE_EXTENSION_NAME "XScale"
 #define XSCALE_MAJOR_VERSION  1
-#define XSCALE_MINOR_VERSION  0
+#define XSCALE_MINOR_VERSION  1
 
 /* Request opcodes */
 #define X_XScaleQueryVersion       0
@@ -40,6 +40,8 @@
 
 /* Present flags */
 #define XSCALE_PRESENT_FLAG_IN_FENCE (1U << 0)
+/* 1.1: request a sync_file signalling retirement of the previous frame. */
+#define XSCALE_PRESENT_FLAG_OUT_FENCE (1U << 1)
 
 typedef struct {
     CARD8 reqType;
@@ -205,11 +207,11 @@ typedef struct {
 
 typedef struct {
     BYTE type;
-    CARD8 status;
+    CARD8 nfd;                 /* 0 for all 1.0 requests, formerly Success */
     CARD16 sequenceNumber;
     CARD32 length;
     CARD8 hasReleaseFence;
-    CARD8 pad1;
+    CARD8 status;
     CARD16 pad2;
     CARD32 pad3;
     CARD32 pad4;

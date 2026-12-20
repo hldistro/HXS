@@ -9,6 +9,7 @@
 #include <X11/Xproto.h>
 
 #include "dix/dix_priv.h"
+#include "dix/dixstruct_priv.h"
 #include "dix/extension_priv.h"
 #include "dix/request_priv.h"
 #include "dix/resource_priv.h"
@@ -58,7 +59,8 @@ ProcXScaleQueryVersion(ClientPtr client)
 
     xXScaleQueryVersionReply reply = {
         .majorVersion = XSCALE_MAJOR_VERSION,
-        .minorVersion = (stuff->majorVersion < XSCALE_MAJOR_VERSION)
+        .minorVersion = (stuff->majorVersion == XSCALE_MAJOR_VERSION &&
+                         stuff->minorVersion < XSCALE_MINOR_VERSION)
             ? stuff->minorVersion
             : XSCALE_MINOR_VERSION,
     };
@@ -107,6 +109,7 @@ ProcXScaleSetCrtcScale(ClientPtr client)
     Bool ok = XScaleSetCrtcScale(crtc, stuff->num, stuff->den);
     if (!ok)
         return BadValue;
+    crtc->scale_explicit = TRUE;
 
     xXScaleCrtcScaleReply reply = { 0 };
     xscale_fill_crtc_reply(crtc, &reply, Success);
@@ -181,35 +184,9 @@ ProcXScaleSetWindowMode(ClientPtr client)
     if (!sw)
         return BadImplementation;
 
-    XScaleEnsureWindowLogicalInit(pWin);
-    sw->mode = stuff->mode;
-
-    if (stuff->mode == XSCALE_MODE_LEGACY_1X) {
-        sw->auto_scale = FALSE;
-        sw->scale_num = 1;
-        sw->scale_den = 1;
-        XScaleApplyBackingSize(pWin);
-    } else if (stuff->fixedNum == 0 && stuff->fixedDen == 0) {
-        sw->auto_scale = (stuff->mode == XSCALE_MODE_AWARE);
-        if (sw->auto_scale)
-            XScaleUpdateWindowScaleForPosition(pWin);
-    } else {
-        if (stuff->fixedNum == 0 || stuff->fixedDen == 0)
-            return BadValue;
-        if ((uint32_t) stuff->fixedNum * 4 < (uint32_t) stuff->fixedDen ||
-            (uint32_t) stuff->fixedNum > (uint32_t) stuff->fixedDen * 8)
-            return BadValue;
-        sw->auto_scale = FALSE;
-        CARD16 a = stuff->fixedNum, b = stuff->fixedDen;
-        while (b != 0) {
-            CARD16 t = a % b;
-            a = b;
-            b = t;
-        }
-        sw->scale_num = stuff->fixedNum / (a ? a : 1);
-        sw->scale_den = stuff->fixedDen / (a ? a : 1);
-        XScaleApplyBackingSize(pWin);
-    }
+    rc = XScaleChangeWindowMode(pWin, stuff->mode, stuff->fixedNum, stuff->fixedDen);
+    if (rc != Success)
+        return rc;
 
     xXScaleAckReply reply = {
         .status = Success,
@@ -235,10 +212,7 @@ ProcXScaleSetClientScale(ClientPtr client)
     X_REQUEST_FIELD_CARD16(num);
     X_REQUEST_FIELD_CARD16(den);
 
-    if (stuff->num == 0 || stuff->den == 0)
-        return BadValue;
-    if ((uint32_t) stuff->num * 4 < (uint32_t) stuff->den ||
-        (uint32_t) stuff->num > (uint32_t) stuff->den * 8)
+    if (!XScaleNormalize(&stuff->num, &stuff->den))
         return BadValue;
 
     ClientPtr targetClient = client;
@@ -254,29 +228,9 @@ ProcXScaleSetClientScale(ClientPtr client)
     if (!sc)
         return BadImplementation;
 
-    sc->virt_num = stuff->num;
-    sc->virt_den = stuff->den;
-
-    for (int s = 0; s < screenInfo.numScreens; s++) {
-        ScreenPtr pScreen = screenInfo.screens[s];
-        if (!pScreen || !pScreen->root)
-            continue;
-        for (WindowPtr pWin = pScreen->root->firstChild; pWin; pWin = pWin->nextSib) {
-            if (dixClientForWindow(pWin) != targetClient)
-                continue;
-            ScaleWindowPtr sw = XScaleGetWindowPriv(pWin);
-            if (!sw)
-                continue;
-            XScaleEnsureWindowLogicalInit(pWin);
-            sw->mode = (stuff->num == stuff->den)
-                ? XSCALE_MODE_LEGACY_1X
-                : XSCALE_MODE_CLIENT_VIRT;
-            sw->auto_scale = FALSE;
-            sw->scale_num = stuff->num;
-            sw->scale_den = stuff->den;
-            XScaleApplyBackingSize(pWin);
-        }
-    }
+    int rc = XScaleSetClientScale(targetClient, stuff->num, stuff->den);
+    if (rc != Success)
+        return rc;
 
     xXScaleAckReply reply = {
         .status = Success,
@@ -370,6 +324,17 @@ ProcXScalePresentCrtcPixmap(ClientPtr client)
     X_REQUEST_FIELD_CARD32(targetMscHi);
     X_REQUEST_FIELD_CARD32(flags);
 
+    if (stuff->flags & XSCALE_PRESENT_FLAG_IN_FENCE)
+        SetReqFds(client, 1);
+    if (stuff->flags & ~(XSCALE_PRESENT_FLAG_IN_FENCE | XSCALE_PRESENT_FLAG_OUT_FENCE))
+        return BadValue;
+    if (stuff->flags && !client->local)
+        return BadMatch;
+#if !XTRANS_SEND_FDS
+    if (stuff->flags)
+        return BadMatch;
+#endif
+
     RRCrtcPtr crtc;
     VERIFY_RR_CRTC(stuff->crtc, crtc, DixWriteAccess);
 
@@ -390,9 +355,11 @@ ProcXScalePresentCrtcPixmap(ClientPtr client)
     }
 
     int out_fence_fd = -1;
+    Bool want_release = stuff->flags & XSCALE_PRESENT_FLAG_OUT_FENCE;
     CARD64 target_msc = ((CARD64) stuff->targetMscHi << 32) | stuff->targetMscLo;
     rc = XScaleDispatchPresentCrtcPixmap(client, crtc, pixmap, damage,
-                                         in_fence_fd, target_msc, &out_fence_fd);
+                                         in_fence_fd, target_msc,
+                                         want_release ? &out_fence_fd : NULL);
     if (in_fence_fd >= 0)
         close(in_fence_fd);
 
@@ -404,13 +371,14 @@ ProcXScalePresentCrtcPixmap(ClientPtr client)
 
     CARD8 has_release = 0;
     if (out_fence_fd >= 0) {
-        if (WriteFdToClient(client, out_fence_fd, TRUE) == 0)
+        if (WriteFdToClient(client, out_fence_fd, TRUE) >= 0)
             has_release = 1;
         else
             close(out_fence_fd);
     }
 
     xXScalePresentCrtcPixmapReply reply = {
+        .nfd = has_release,
         .status = Success,
         .hasReleaseFence = has_release,
     };

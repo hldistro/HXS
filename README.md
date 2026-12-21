@@ -1,6 +1,7 @@
-# HXS — Humanized X Server
+# HXS - Humanized X Server
 
 HXS is a fork of [XLibre](https://github.com/X11Libre/xserver) developed for HLD and the XDE desktop environment. It is an X server that implements the X11 protocol.
+HXS targets Linux 7.3.7 and newer.
 
 The project aims to remove support that HLD and XDE do not need, add per-monitor scaling, and address issues with monitors running at different refresh rates.
 
@@ -15,16 +16,25 @@ Support for monitors with different refresh rates is a project goal and should n
 HXS uses [Meson](https://mesonbuild.com/) and Ninja. Install the X server build dependencies, then run:
 
 ```sh
-meson setup build -Dxorg=true -Dxvfb=true -Dglamor=true -Dxscale=true
-meson compile -C build
+meson setup build/default -Dxorg=true -Dxvfb=true -Dglamor=true -Dxscale=true
+meson compile -C build/default
 ```
 
 Build options are listed in [meson_options.txt](meson_options.txt). The [XLibre build guide](https://github.com/X11Libre/xserver/wiki/Building-XLibre) is also useful for dependencies and drivers, though it describes the upstream project.
 
+An experimental Zig build entry point is also available (tested with Zig 0.17.1):
+
+```sh
+zig build
+zig build test
+```
+
+This delegates configuration and compilation to Meson and Ninja, which must still be installed. It uses `build/zig` by default; use `-Dbuild-dir=PATH` to choose another directory. The `-Dxorg`, `-Dxvfb`, `-Dglamor`, and `-Dxscale` options accept `true` or `false` and default to `true`.
+
 To choose an installation prefix, pass it when setting up the build directory, for example `--prefix=/usr/local`. Install the build with:
 
 ```sh
-meson install -C build
+meson install -C build/default
 ```
 
 ## Testing
@@ -32,8 +42,8 @@ meson install -C build
 Run the unit and XScale tests with:
 
 ```sh
-meson test -C build unit --print-errorlogs
-meson test -C build --suite xscale --print-errorlogs
+meson test -C build/default unit --print-errorlogs
+meson test -C build/default --suite xscale --print-errorlogs
 ```
 
 Some XScale tests require XCB development libraries. The automated tests use virtual displays and simulated KMS events; they do not replace testing on physical hardware. See the [verification instructions](doc/XScale.md#verification) for details.

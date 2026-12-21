@@ -38,6 +38,12 @@ meson test -C build --suite xscale --print-errorlogs
 
 Some XScale tests require XCB development libraries. The automated tests use virtual displays and simulated KMS events; they do not replace testing on physical hardware. See the [verification instructions](doc/XScale.md#verification) for details.
 
+## Documentation
+
+- [Source tree](doc/source-tree.md) and [architecture overview](doc/CODE_OVERVIEW.md)
+- [XScale](doc/XScale.md)
+- [XLibre fork history](doc/HISTORY.md)
+
 ## Configuration
 
 HXS retains Xorg configuration mechanisms. The [Xorg configuration guide](https://wiki.archlinux.org/title/Xorg#Configuration) is a useful general reference. For per-monitor scale settings and driver requirements, see [XScale configuration](doc/XScale.md#automatic-configuration).

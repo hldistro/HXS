@@ -1,9 +1,9 @@
 srcs_xorg_common = [
     'console.c',
-    'xf86fbBus.c',
-    'xf86noBus.c',
+    'bus/xf86fbBus.c',
+    'bus/xf86noBus.c',
     'xf86Configure.c',
-    'xf86Bus.c',
+    'bus/xf86Bus.c',
     'xf86Config.c',
     'xf86Cursor.c',
     'xf86DPMS.c',
@@ -44,14 +44,14 @@ if build_xv
 endif
 
 if build_udev
-    srcs_xorg_common += 'xf86platformBus.c'
+    srcs_xorg_common += 'bus/xf86platformBus.c'
 endif
 
 if get_option('pciaccess')
-    srcs_xorg_common += ['xf86pciBus.c', 'xf86VGAarbiter.c']
+    srcs_xorg_common += ['bus/xf86pciBus.c', 'bus/xf86VGAarbiter.c']
 
     if host_machine.cpu_family() in ['sparc', 'sparc64']
-        srcs_xorg_common += 'xf86sbusBus.c'
+        srcs_xorg_common += 'bus/xf86sbusBus.c'
     endif
 endif
 

@@ -678,18 +678,19 @@ common_dep = [
 
 inc = include_directories(
     '.',
-    'Xext',
-    'Xext/dri2',
-    'exa',
-    'fb',
-    'glamor',
-    'mi',
-    'miext/damage',
-    'miext/shadow',
-    'miext/sync',
-    'msutil',
-    'dix',
-    'include',
+    'src',
+    'src/Xext',
+    'src/Xext/dri2',
+    'src/exa',
+    'src/fb',
+    'src/glamor',
+    'src/mi',
+    'src/miext/damage',
+    'src/miext/shadow',
+    'src/miext/sync',
+    'src/msutil',
+    'src/dix',
+    'src/include',
     epoll_inc,
 )
 
@@ -720,7 +721,7 @@ if get_option('libunwind')
     common_dep += dependency('libunwind', required: true)
 endif
 
-top_dir_inc = include_directories('.')
+top_dir_inc = include_directories('.', 'src')
 
 serverconfigdir = get_option('serverconfigdir')
 if serverconfigdir == ''
@@ -773,29 +774,29 @@ endif
 module_abi_tag = 'xlibre-25'
 
 # Include must come first, as it sets up dix-config.h
-subdir('include')
+subdir('src/include')
 
 subdir('doc')
 
 # X server core
 if build_xserver
-    subdir('config')
-    subdir('dix')
-    subdir('fb')
-    subdir('mi')
-    subdir('os')
-    subdir('miext/damage')
-    subdir('miext/shadow')
-    subdir('miext/sync')
+    subdir('src/config')
+    subdir('src/dix')
+    subdir('src/fb')
+    subdir('src/mi')
+    subdir('src/os')
+    subdir('src/miext/damage')
+    subdir('src/miext/shadow')
+    subdir('src/miext/sync')
     if build_rootless
-        subdir('miext/rootless')
+        subdir('src/miext/rootless')
     endif
-    subdir('Xext')
+    subdir('src/Xext')
     if build_glamor
-        subdir('glamor')
+        subdir('src/glamor')
     endif
     if build_xorg or get_option('xephyr')
-        subdir('exa')
+        subdir('src/exa')
     endif
 
     # Common static libraries of all X servers
@@ -838,17 +839,17 @@ if build_xserver
     endif
 
     if build_namespace
-        subdir('Xext/namespace')
+        subdir('src/Xext/namespace')
         libxserver += libxserver_namespace
     endif
 
     if build_xscale
-        subdir('Xext/xscale')
+        subdir('src/Xext/xscale')
         libxserver += libxserver_xscale
     endif
 endif
 
-subdir('hw')
+subdir('src/hw')
 subdir('abi')
 
 if (get_option('tests') and host_machine.system() != 'windows' and build_xserver)
@@ -871,28 +872,28 @@ if build_xorg_sdk
     sdkconfig.set('abi_ansic',
         run_command(awk, '-F', '[(,)]',
                     '/^#define ABI_ANSIC.*SET/ { printf "%d.%d", $2, $3 }',
-                    files('include/xf86Module.h'),
+                    files('src/include/xf86Module.h'),
                     check: false
         ).stdout()
     )
     sdkconfig.set('abi_videodrv',
         run_command(awk, '-F', '[(,)]',
                     '/^#define ABI_VIDEODRV.*SET/ { printf "%d.%d", $2, $3 }',
-                    files('include/xf86Module.h'),
+                    files('src/include/xf86Module.h'),
                     check: false
         ).stdout()
     )
     sdkconfig.set('abi_xinput',
         run_command(awk, '-F', '[(,)]',
                     '/^#define ABI_XINPUT.*SET/ { printf "%d.%d", $2, $3 }',
-                    files('include/xf86Module.h'),
+                    files('src/include/xf86Module.h'),
                     check: false
         ).stdout()
     )
     sdkconfig.set('abi_extension',
         run_command(awk, '-F', '[(,)]',
                     '/^#define ABI_EXTENSION.*SET/ { printf "%d.%d", $2, $3 }',
-                    files('include/xf86Module.h'),
+                    files('src/include/xf86Module.h'),
                     check: false
         ).stdout()
     )
@@ -965,18 +966,18 @@ configure_file(output : 'dix-config.h',
 
 # deprecated, but still supported for a while
 configure_file(output : 'xorg-server.h',
-               input : 'hw/xfree86/xlibre-server.h.meson.in',
+               input : 'src/hw/xfree86/xlibre-server.h.meson.in',
                configuration : conf_data,
                install: build_xorg_sdk,
                install_dir: xorgsdkdir)
 
 # new config include file for drivers
 configure_file(output : 'xlibre-server.h',
-               input : 'hw/xfree86/xlibre-server.h.meson.in',
+               input : 'src/hw/xfree86/xlibre-server.h.meson.in',
                configuration : conf_data,
                install: build_xorg_sdk,
                install_dir: xorgsdkdir)
 
 configure_file(output : 'xorg-config.h',
-               input : 'hw/xfree86/xorg-config.h.meson.in',
+               input : 'src/hw/xfree86/xorg-config.h.meson.in',
                configuration : xorg_data)

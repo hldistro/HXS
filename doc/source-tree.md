@@ -7,13 +7,16 @@ src/
   config/          device and server configuration
   dix/             device-independent server core
     input/         input devices, events and gestures
+    resources/     core resources, selections, properties and graphics objects
   mi/              machine-independent rendering and screen operations
     drawing/       generic drawing primitives
   fb/              software framebuffer
     drawing/       framebuffer drawing primitives
   os/              operating-system integration
     auth/          access control and authentication
+    compat/        libc compatibility implementations
   Xext/            protocol extensions
+    glx/indirect/  indirect GLX protocol handling
     xinput/        XInput protocol handlers
       xi1/         XInput 1 handlers
       xi2/         XInput 2 handlers

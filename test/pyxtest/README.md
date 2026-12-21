@@ -31,10 +31,10 @@ test using environment variables or CLI options:
 
 ```sh
 # Using environment variable
-XVFB_PATH=build/hw/vfb/Xvfb pytest test/pyxtest/ -v
+XVFB_PATH=build/src/hw/vfb/Xvfb pytest test/pyxtest/ -v
 
 # Using --server-path
-pytest test/pyxtest/ -v --server-path=build/hw/vfb/Xvfb
+pytest test/pyxtest/ -v --server-path=build/src/hw/vfb/Xvfb
 
 # Using the system Xvfb (fallback if no path is set)
 pytest test/pyxtest/ -v
@@ -46,7 +46,7 @@ Tests can be run against a manually-started server using the `--display`
 option:
 
 ```sh
-./build/hw/vfb/Xvfb :2
+./build/src/hw/vfb/Xvfb :2
 pytest test/pyxtest --display :2
 ```
 
@@ -64,7 +64,7 @@ meson compile -C build-asan
 Then run the tests against the ASAN-built binary:
 
 ```sh
-XSERVER_ASAN=1 XVFB_PATH=build-asan/hw/vfb/Xvfb pytest test/pyxtest/ -v
+XSERVER_ASAN=1 XVFB_PATH=build-asan/src/hw/vfb/Xvfb pytest test/pyxtest/ -v
 ```
 
 When using meson test, `XSERVER_ASAN` is set automatically if the build
@@ -118,7 +118,7 @@ The server binary is located by checking, in order:
 
 1. `--server-path` CLI option
 2. `XVFB_PATH` / `XWAYLAND_PATH` / `XORG_PATH` environment variable
-3. `XSERVER_BUILDDIR` environment variable (looks for `hw/vfb/Xvfb` etc.)
+3. `XSERVER_BUILDDIR` environment variable (looks for `src/hw/vfb/Xvfb` etc.)
 4. `build/` directory relative to the source root
 5. System `PATH` (prints a warning)
 

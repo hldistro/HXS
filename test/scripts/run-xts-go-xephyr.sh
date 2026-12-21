@@ -32,8 +32,8 @@ if [ -z "$XSERVER_BUILDDIR" ]; then
     exit 1
 fi
 
-XVFB="$XSERVER_BUILDDIR/hw/vfb/Xvfb"
-XEPHYR="$XSERVER_BUILDDIR/hw/kdrive/ephyr/Xephyr"
+XVFB="$XSERVER_BUILDDIR/src/hw/vfb/Xvfb"
+XEPHYR="$XSERVER_BUILDDIR/src/hw/kdrive/ephyr/Xephyr"
 
 if [ ! -x "$XVFB" ]; then
     echo "Xvfb not found at $XVFB -- skipping go XTS tests"

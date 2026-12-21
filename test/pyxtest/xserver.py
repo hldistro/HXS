@@ -125,7 +125,7 @@ class XServerProcess:
 
         # Try XSERVER_BUILDDIR env var or fall back to the first
         # build directory relative to this file's location
-        # test/pyxtest/xserver.py -> ../../build/hw/...
+        # test/pyxtest/xserver.py -> ../../build/src/hw/...
         builddir = os.environ.get("XSERVER_BUILDDIR")
         if builddir is None:
             try:
@@ -137,9 +137,9 @@ class XServerProcess:
 
         if builddir:
             build_paths = {
-                "xvfb": Path(builddir, "hw", "vfb", "Xvfb"),
-                "xwayland": Path(builddir, "hw", "xwayland", "Xwayland"),
-                "xorg": Path(builddir, "hw", "xfree86", "Xorg"),
+                "xvfb": Path(builddir, "src", "hw", "vfb", "Xvfb"),
+                "xwayland": Path(builddir, "src", "hw", "xwayland", "Xwayland"),
+                "xorg": Path(builddir, "src", "hw", "xfree86", "Xorg"),
             }
             path = build_paths.get(self.server_type)
             if path and path.is_file() and os.access(path, os.X_OK):

@@ -53,7 +53,7 @@ applying a transform. The setting in the Monitor section follows the output.
 
 ## Window and compositor clients
 
-The [protocol header](../Xext/xscale/xscaleproto.h) defines the wire
+The [protocol header](../src/Xext/xscale/xscaleproto.h) defines the wire
 structures. [The XCB test client](../test/xscale-client.c) shows how to
 send requests and handle replies.
 

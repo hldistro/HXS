@@ -27,7 +27,7 @@ usage() {
 	echo "Examples:" >&2
 	echo "  $0 -j 8 --total" >&2
 	echo "  $0 -j 8 hw/xfree86" >&2
-	echo "  $0 --target-only hw/xfree86/drivers/video/modesetting/drmmode_display.c" >&2
+	echo "  $0 --target-only src/hw/xfree86/drivers/video/modesetting/drmmode_display.c" >&2
 	echo "" >&2
 	echo "Requires: clang-tidy, jq, and a Meson compile_commands.json database." >&2
 }

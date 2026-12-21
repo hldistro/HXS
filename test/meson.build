@@ -261,7 +261,7 @@ subdir('pyxtest')
 if build_xorg
     if build_xscale and build_modesetting and build_glamor
         xscale_kms = executable('xscale-kms',
-            ['xscale-kms.c', '../hw/xfree86/drivers/video/modesetting/xscale_present.c'],
+            ['xscale-kms.c', '../src/hw/xfree86/drivers/video/modesetting/xscale_present.c'],
             include_directories: [inc, xorg_inc],
             c_args: xorg_c_args,
             dependencies: [common_dep, udev_dep, libdrm_dep, gbm_dep])
@@ -271,10 +271,10 @@ if build_xorg
 # Tests that require at least some DDX functions in order to fully link
 # For now, requires xf86 ddx, could be adjusted to use another
     unit_sources = [
-     '../mi/miinitext.c',
-     '../mi/miinitext.h',
-     '../mi/micmap.c',
-     '../include/micmap.h',
+     '../src/mi/miinitext.c',
+     '../src/mi/miinitext.h',
+     '../src/mi/micmap.c',
+     '../src/include/micmap.h',
      'dri3.c',
      'fixes.c',
      'input.c',

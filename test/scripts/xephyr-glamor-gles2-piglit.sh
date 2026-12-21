@@ -9,7 +9,7 @@ fi
 # headless, we start an Xvfb first to host the Xephyr.
 export PIGLIT_RESULTS_DIR=$XSERVER_BUILDDIR/test/piglit-results/xephyr-glamor-gles2
 
-export SERVER_COMMAND="$XSERVER_BUILDDIR/hw/kdrive/ephyr/Xephyr \
+export SERVER_COMMAND="$XSERVER_BUILDDIR/src/hw/kdrive/ephyr/Xephyr \
         -glamor_gles2 \
         -glamor-skip-present \
         -schedMax 2000 \
@@ -29,5 +29,5 @@ export PIGLIT_ARGS
 $XSERVER_BUILDDIR/test/simple-xinit \
         $XSERVER_DIR/test/scripts/run-piglit.sh \
         -- \
-        $XSERVER_BUILDDIR/hw/vfb/Xvfb \
+        $XSERVER_BUILDDIR/src/hw/vfb/Xvfb \
         -screen scrn 1280x1024x24

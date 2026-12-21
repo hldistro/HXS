@@ -5,7 +5,7 @@
 #    exit 77
 #fi
 
-export SERVER_COMMAND="$XSERVER_BUILDDIR/hw/vfb/Xvfb \
+export SERVER_COMMAND="$XSERVER_BUILDDIR/src/hw/vfb/Xvfb \
         -screen scrn 1280x1024x24"
 export PIGLIT_RESULTS_DIR=$XSERVER_BUILDDIR/test/piglit-results/xvfb
 

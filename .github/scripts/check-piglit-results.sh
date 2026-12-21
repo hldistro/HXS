@@ -25,5 +25,5 @@ check_piglit_results ()
     exit 1
 }
 
-check_piglit_results xephyr-glamor hw/kdrive/ephyr/Xephyr.p/ephyr_glamor.c.o
-check_piglit_results xvfb hw/vfb/Xvfb
+check_piglit_results xephyr-glamor src/hw/kdrive/ephyr/Xephyr.p/ephyr_glamor.c.o
+check_piglit_results xvfb src/hw/vfb/Xvfb

@@ -39,7 +39,7 @@ meson setup "$MESON_BUILDDIR" $MESON_ARGS
 meson compile -C "$MESON_BUILDDIR"
 
 export XSERVER_BUILDDIR="$PWD/$MESON_BUILDDIR"
-export XVFB_PATH="$XSERVER_BUILDDIR/hw/vfb/Xvfb"
+export XVFB_PATH="$XSERVER_BUILDDIR/src/hw/vfb/Xvfb"
 export PYTHONDONTWRITEBYTECODE=1
 
 # Per-test valgrind XML (+ a .txt summary when a test has findings) goes

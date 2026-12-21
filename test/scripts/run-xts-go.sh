@@ -13,7 +13,7 @@
 #
 # Optional environment:
 #   GO                go binary (default: go)
-#   XTS_XSERVER       server binary (default: $XSERVER_BUILDDIR/hw/vfb/Xvfb)
+#   XTS_XSERVER       server binary (default: $XSERVER_BUILDDIR/src/hw/vfb/Xvfb)
 #   XTS_XSERVER_ARGS  server arguments (see below for default)
 
 set -e
@@ -29,7 +29,7 @@ if [ -z "$XSERVER_BUILDDIR" ]; then
 fi
 
 if [ -z "$XTS_XSERVER" ]; then
-    XTS_XSERVER="$XSERVER_BUILDDIR/hw/vfb/Xvfb"
+    XTS_XSERVER="$XSERVER_BUILDDIR/src/hw/vfb/Xvfb"
 fi
 if [ ! -x "$XTS_XSERVER" ]; then
     echo "Server not found at $XTS_XSERVER -- skipping go XTS tests"

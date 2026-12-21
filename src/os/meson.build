@@ -1,8 +1,8 @@
 srcs_os = [
     'WaitFor.c',
-    'access.c',
+    'auth/access.c',
     'alloc.c',
-    'auth.c',
+    'auth/auth.c',
     'backtrace.c',
     'client.c',
     'cmdline.c',
@@ -10,7 +10,7 @@ srcs_os = [
     'fmt.c',
     'inputthread.c',
     'io.c',
-    'mitauth.c',
+    'auth/mitauth.c',
     'osinit.c',
     'ospoll.c',
     'ossock.c',
@@ -18,9 +18,9 @@ srcs_os = [
     'string.c',
     'transport.c',
     'utils.c',
-    'xdmauth.c',
+    'auth/xdmauth.c',
     'xhostname.c',
-    'xsha1.c',
+    'auth/xsha1.c',
     'xprintf.c',
     'log.c',
 ]
@@ -59,7 +59,7 @@ if conf_data.get('HAVE_SIGACTION').to_int() != 0
 endif
 
 if build_xdmcp
-    srcs_os += 'xdmcp.c'
+    srcs_os += 'auth/xdmcp.c'
 endif
 
 os_dep = []

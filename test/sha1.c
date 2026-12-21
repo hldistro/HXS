@@ -23,7 +23,7 @@
  */
 
 /**
- * Tests for x_sha1_* functions provided in os/xsha1.c.
+ * Tests for x_sha1_* functions provided in src/os/auth/xsha1.c.
  */
 
 /* Test relies on assert() */

@@ -488,7 +488,7 @@ these operations.</para>
 <para>
 Before getting bogged down in the interface details, an typical usage
 example should establish the framework.  Let's look at the
-ClientStateCallback in dix/dispatch.c.  The purpose of this particular
+ClientStateCallback in src/dix/dispatch.c.  The purpose of this particular
 callback is to notify interested parties when a client's state
 (initial, running, gone) changes.  The callback is "created" in this
 case by simply declaring a variable:
@@ -594,12 +594,12 @@ used here which takes the minor opcode from the normal place in the request
 <section>
   <title>Macros and Other Helpers</title>
 <para>
-There are a number of macros in Xserver/include/dix.h which
+There are a number of macros in Xserver/src/include/dix.h which
 are useful to the extension writer.  Ones of particular interest
 are: REQUEST, REQUEST_SIZE_MATCH, REQUEST_AT_LEAST_SIZE,
 REQUEST_FIXED_SIZE, LEGAL_NEW_RESOURCE, and
 VALIDATE_DRAWABLE_AND_GC. Useful byte swapping macros can be found
-in Xserver/include/misc.h: bswap_64, bswap_32, bswap_16, LengthRestS,
+in Xserver/src/include/misc.h: bswap_64, bswap_32, bswap_16, LengthRestS,
 SwapRestS, SwapRestL, swapl, swaps, cpswapl, and cpswaps.</para>
 </section>
 </section>
@@ -619,7 +619,7 @@ low level memory management.
 </blockquote>
 OsInit initializes your OS code, performing whatever tasks need to be done.
 Frequently there is not much to be done.
-The sample server implementation is in Xserver/os/osinit.c.
+The sample server implementation is in Xserver/src/os/osinit.c.
 </para>
 <section>
   <title>Scheduling and Request Delivery</title>
@@ -774,7 +774,7 @@ be called after the Screen handlers:
 <para>
 The WaitForSomething on the sample server also has a built
 in screen saver that darkens the screen if no input happens for a period of time.
-The sample server implementation is in Xserver/os/WaitFor.c.
+The sample server implementation is in Xserver/src/os/WaitFor.c.
 </para>
 <para>
 Note that WaitForSomething() may be called when you already have several
@@ -849,7 +849,7 @@ usually called by DDX from the initialize cases of the
 Input Procedures that are stored in the DeviceRec (the
 routine passed to AddInputDevice()).
 The sample server implementation of AddEnabledDevice
-and RemoveEnabledDevice are in Xserver/os/connection.c.
+and RemoveEnabledDevice are in Xserver/src/os/connection.c.
 </para>
 <section>
   <title>Timer Facilities</title>
@@ -859,7 +859,7 @@ Early X releases implemented this functionality using block and wakeup handlers,
 but this has been rewritten to use a general timer facility, and the
 internal screen saver facilities reimplemented to use Timers.
 These functions are TimerInit, TimerForce, TimerSet, TimerCancel,
-and TimerFree, as defined in Xserver/include/os.h. A callback function will be called
+and TimerFree, as defined in Xserver/src/include/os.h. A callback function will be called
 when the timer fires, along with the current time, and a user provided argument.
 <blockquote><programlisting>
         typedef        struct _OsTimerRec *OsTimerPtr;
@@ -1015,7 +1015,7 @@ your server, main() calls the routine
 </programlisting></blockquote>
 This routine is called only once.
 Sample implementations of both of these routines are found in
-Xserver/os/connection.c.
+Xserver/src/os/connection.c.
 </para>
 <para>
 For more details, see the section called "Connection Setup" in the X protocol specification.
@@ -1047,7 +1047,7 @@ This length is measured in 32-bit words, not in bytes.  Therefore, the
 theoretical maximum request is 256K.
 (However, the maximum length allowed is dependent upon the server's input
 buffer.  This size is sent to the client upon connection.  The maximum
-size is the constant MAX_REQUEST_SIZE in Xserver/include/os.h)
+size is the constant MAX_REQUEST_SIZE in Xserver/src/include/os.h)
 The rest of the request you return is
 assumed NOT to be correctly swapped for internal
 use, because that is the responsibility of DIX.
@@ -1066,7 +1066,7 @@ Of course, the request must be contiguous; you must
 shuffle it around in your buffers if not.
 </para>
 <para>
-The sample server implementation is in Xserver/os/io.c.
+The sample server implementation is in Xserver/src/os/io.c.
 </para>
 <section><title>Inserting Data for Clients</title>
 <para>
@@ -1113,7 +1113,7 @@ ClientPtr "who".
 It returns the number of bytes written, but for simplicity,
 the number returned must be either the same value as the number
 requested, or -1, signaling an error.
-The sample server implementation is in Xserver/os/io.c.
+The sample server implementation is in Xserver/src/os/io.c.
 </para>
 <para>
 <blockquote><programlisting>
@@ -1145,7 +1145,7 @@ FlushAllOutput() unconditionally flushes all output to clients;
 FlushIfCriticalOutputPending() flushes output only if
 SetCriticalOutputPending() has be called since the last time output
 was flushed.
-The sample server implementation is in Xserver/os/io.c and
+The sample server implementation is in Xserver/src/os/io.c and
 actually ignores requests to flush output on a per-client basis
 if it knows that there
 are requests in that client's input queue.
@@ -1309,7 +1309,7 @@ terminate the server; it must not return.
 </para>
 <para>
 The sample server implementation for these routines
-is in Xserver/os/log.c along with other routines for logging messages.
+is in Xserver/src/os/log.c along with other routines for logging messages.
 </para>
 </section>
 </section>
@@ -1364,7 +1364,7 @@ In addition, it has a special pointer to identify the main pointing device
 and a special pointer to identify the main keyboard.
 </para>
 <para>
-The DeviceRec (Xserver/include/input.h) is a device-independent
+The DeviceRec (Xserver/src/include/input.h) is a device-independent
 structure that contains the state of an input device.
 A DevicePtr is simply a pointer to a DeviceRec.
 </para>
@@ -1511,7 +1511,7 @@ something pending.
 The DDX layer of the sample server calls SetInputCheck()
 once when the
 server's private internal queue is initialized.
-It passes pointers to the queue's head and tail.  See Xserver/mi/mieq.c.
+It passes pointers to the queue's head and tail.  See Xserver/src/mi/mieq.c.
 </para>
 <para>
 <blockquote><programlisting>
@@ -1734,7 +1734,7 @@ You call this DIX routine when a keyboard device is initialized and
 its device procedure is called with
 DEVICE_INIT.
 The formats of the keysyms and modifier maps are defined in
-Xserver/include/input.h.
+Xserver/src/include/input.h.
 They describe the layout of keys on the keyboards, and the glyphs
 associated with them.  ( See the next section for information on
 setting up the modifier map and the keysym map.)
@@ -1812,7 +1812,7 @@ code for the sample server but quite a bit in the client applications).</para>
 X supports multiple screens that are connected to the same
 server.  Therefore, all the per-screen information is bundled into one data
 structure of attributes and procedures, which is the ScreenRec (see
-Xserver/include/scrnintstr.h).
+Xserver/src/include/scrnintstr.h).
 The procedure entry points in a ScreenRec operate on
 regions, colormaps, cursors, and fonts, because these resources
 can differ in format from one screen to another.</para>
@@ -1932,7 +1932,7 @@ sample server uses YX-banded rectangles.  Unless you have something
 already implemented for your graphics system, you should keep that
 implementation.)  The procedure pointers to the region operators are
 located in the ScreenRec data structure.  The definition of a region
-can be found in the file Xserver/include/regionstr.h.  The region code
+can be found in the file Xserver/src/include/regionstr.h.  The region code
 is found in Xserver/mi/miregion.c.  DDX implementations using other
 region formats will need to supply different versions of the region
 operators.</para>
@@ -2101,7 +2101,7 @@ direction.</para>
 RectIn returns one of the defined constants rgnIN, rgnOUT, or rgnPART,
 depending upon whether the box is entirely inside the region, entirely
 outside of the region, or partly in and partly out of the region.
-These constants are defined in Xserver/include/region.h.</para>
+These constants are defined in Xserver/src/include/region.h.</para>
 <para>
 <blockquote><programlisting>
 
@@ -2252,7 +2252,7 @@ hardware cursor schemes allow a maximum of N pixels by M pixels.
 Therefore, you are allowed to transform the cursor to a smaller size,
 but be sure to include the hot-spot.</para>
 <para>
-CursorBits in Xserver/include/cursorstr.h is a device-independent
+CursorBits in Xserver/src/include/cursorstr.h is a device-independent
 structure containing a device-independent representation of the bits
 for the source and mask.  (This is possible because the bitmap
 representation is the same for all screens.)</para>
@@ -2832,7 +2832,7 @@ has an opportunity at font-load time
 to "realize" a font into some internal format if necessary.
 This happens every time the font is loaded into memory.</para>
 <para>
-A font (FontRec in Xserver/include/dixfontstr.h) is
+A font (FontRec in Xserver/src/include/dixfontstr.h) is
 a device-independent structure containing a device-independent
 representation of the font.  When a font is created, it is "realized"
 for each screen.  At this point, the screen has the chance to convert
@@ -2893,7 +2893,7 @@ height for cursors that you can handle.
 For TileShape and StippleShape, start with the suggested values in pWidth
 and pHeight and modify them in place to be optimal values that are
 greater than or equal to the suggested values.
-The sample server implementation is in Xserver/fb/fbscreen.c.</para>
+The sample server implementation is in Xserver/src/fb/fbscreen.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -2981,8 +2981,8 @@ handled by a processor with an independent address space, there is no
 point having a pointer to the bit image itself.</para>
 <para>
 The definition of a drawable and a pixmap can be found in the file
-Xserver/include/pixmapstr.h.
-The definition of a window can be found in the file Xserver/include/windowstr.h.</para>
+Xserver/src/include/pixmapstr.h.
+The definition of a window can be found in the file Xserver/src/include/windowstr.h.</para>
 <section>
   <title>Pixmaps</title>
 <para>
@@ -3031,7 +3031,7 @@ for the pixmap data, and if the implementation is using the
 devPrivate field as a pointer to the pixmap data, it should be
 set to NULL.
 If successful, it returns a pointer to the new pixmap; if not, it returns NULL.
-See Xserver/fb/fbpixmap.c for the sample server implementation.</para>
+See Xserver/src/fb/fbpixmap.c for the sample server implementation.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3043,7 +3043,7 @@ This ScreenRec procedure must "destroy" a pixmap.
 It should decrement the reference count and, if zero, it
 must deallocate the PixmapRec and all attached devPrivate blocks.
 If successful, it returns TRUE.
-See Xserver/fb/fbpixmap.c for the sample server implementation.</para>
+See Xserver/src/fb/fbpixmap.c for the sample server implementation.</para>
 <para>
 Consumers should never ever call that proc directly, but call dixDestroyPixmap() instead.
 </para>
@@ -3072,7 +3072,7 @@ pScreen->CreatePixmap with a zero width or height to avoid
 allocating space for the pixmap data.  pPixData is assumed to be the
 pixmap data; it will be stored in an implementation-dependent place
 (usually pPixmap->devPrivate.ptr).  This routine returns
-TRUE if successful.  See Xserver/mi/miscrinit.c for the sample
+TRUE if successful.  See Xserver/src/mi/miscrinit.c for the sample
 server implementation.</para>
 <para>
 <blockquote><programlisting>
@@ -3227,7 +3227,7 @@ This routine is a hook for when DIX creates a window.
 It should fill in the "Window Procedures in the WindowRec" below
 and also allocate the devPrivate block for it.</para>
 <para>
-See Xserver/fb/fbwindow.c for the sample server implementation.</para>
+See Xserver/src/fb/fbwindow.c for the sample server implementation.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3239,7 +3239,7 @@ This routine is a hook for when DIX destroys a window.
 It should deallocate the devPrivate block for it and any other blocks that need
 to be freed, besides doing other cleanup actions.</para>
 <para>
-See Xserver/fb/fbwindow.c for the sample server implementation.</para>
+See Xserver/src/fb/fbwindow.c for the sample server implementation.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3256,7 +3256,7 @@ aligned to longword locations in the frame buffer, then you should rotate your t
 The actual graphics involved in moving the pixels on the screen and drawing the
 border are handled by CopyWindow(), below.</para>
 <para>
-See Xserver/fb/fbwindow.c for the sample server implementation.</para>
+See Xserver/src/fb/fbwindow.c for the sample server implementation.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3299,7 +3299,7 @@ the set of routines stored in the WindowRec.)</para>
 </programlisting></blockquote>
 ValidateTree calculates the clipping region for the parent window and
 all of its children.  This routine must be provided. The sample server
-has a machine-independent version in Xserver/mi/mivaltree.c.  This is
+has a machine-independent version in Xserver/src/mi/mivaltree.c.  This is
 a very difficult routine to replace.</para>
 <para>
 <blockquote><programlisting>
@@ -3333,7 +3333,7 @@ The count field in the expose event is a hint to the
 client as to the number of
 regions that are after this one.
 This routine must be provided. The sample
-server has a machine-independent version in Xserver/mi/miexpose.c.</para>
+server has a machine-independent version in Xserver/src/mi/miexpose.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3381,7 +3381,7 @@ ClearToBackground should write the background color or tile to the
 rectangle in question.
 If w or h is zero, it clears all the way to the right or lower edge of the window.</para>
 <para>
-The sample server implementation is in Xserver/mi/miwindow.c.</para>
+The sample server implementation is in Xserver/src/mi/miwindow.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3411,7 +3411,7 @@ The pixels in oldRegion (with reference point oldpt) are copied to the
 window's new region (pWin->borderClip).  pWin->borderClip is gotten
 directly from the window, rather than passing it as a parameter.</para>
 <para>
-The sample server implementation is in Xserver/fb/fbwindow.c.</para>
+The sample server implementation is in Xserver/src/fb/fbwindow.c.</para>
 </section>
 <section>
 <title>Screen Operations for Multi-Layered Framebuffers</title>
@@ -3420,7 +3420,7 @@ The following screen functions are useful if you have a framebuffer with
 multiple sets of independent bit planes, e.g. overlays or underlays in
 addition to the "main" planes.  If you have a simple single-layer
 framebuffer, you should probably use the mi versions of these routines
-in mi/miwindow.c.  This can be easily accomplished by calling miScreenInit.</para>
+in src/mi/miwindow.c.  This can be easily accomplished by calling miScreenInit.</para>
 <para>
 <blockquote><programlisting>
 
@@ -3598,7 +3598,7 @@ consumed by each GC, it is wise to create a few "boilerplate" GC ops vectors
 which can be shared by every GC which matches the constraints for that set.
 Also, it is usually reasonable to have every GC created by a particular
 module to share a common set of GC funcs.  Samples of this sort of
-sharing can be seen in fb/fbgc.c.</para>
+sharing can be seen in src/fb/fbgc.c.</para>
 <para>
 The DDX software is notified any time the client (or DIX) uses a changed GC.
 For instance, if the hardware has special support for drawing fixed-width
@@ -3609,7 +3609,7 @@ lays out glyphs by hand in software, depending upon the new font that is
 selected.</para>
 <para>
 A definition of these structures can be found in the file
-Xserver/include/gcstruct.h.</para>
+Xserver/src/include/gcstruct.h.</para>
 <para>
 Also included in each GC is support for dynamic devPrivates, which the
 DDX can use for any purpose (see <xref linkend="wrappers_and_privates"/> below).</para>
@@ -3698,7 +3698,7 @@ The GC returned can be freed with FreeScratchGC.</para>
 <para>
 At screen initialization, a screen must supply a GC creation procedure.
 At GC creation, the screen must fill in GC funcs and GC ops vectors
-(Xserver/include/gcstruct.h).  For any particular GC, the func vector
+(Xserver/src/include/gcstruct.h).  For any particular GC, the func vector
 must remain constant, while the op vector may vary.  This invariant is to
 ensure that Wrappers work correctly.</para>
 <para>
@@ -3791,7 +3791,7 @@ of the GC.  In this way, your drawing primitive routines (and whatever
 is below them) can easily determine what to clip and where.  You
 should combine the regions clientClip (the region that the client
 desires to clip output to) and the region returned by
-NotClippedByChildren(), in DIX.  An example is in Xserver/fb/fbgc.c.</para>
+NotClippedByChildren(), in DIX.  An example is in Xserver/src/fb/fbgc.c.</para>
 <para>
 Some kinds of extension software may cause this routine to be called
 more than originally intended; you should not rely on algorithms that
@@ -3852,7 +3852,7 @@ client clip.  If type is CT_UNSORTED, CT_YBANDED or CT_YXBANDED, then
 pValue pointer to a list of rectangles, nrects long.  If type is
 CT_REGION, then pValue pointer to a RegionRec from the mi region code.
 If type is CT_PIXMAP pValue is a pointer to a pixmap.  (The defines
-for CT_NONE, etc. are in Xserver/include/gc.h.)  This routine is
+for CT_NONE, etc. are in Xserver/src/include/gc.h.)  This routine is
 responsible for incrementing any necessary reference counts (e.g. for
 a pixmap clip mask) for the new clipmask and freeing anything that
 used to be in the GC's clipMask field.  The lists of rectangles passed
@@ -4049,7 +4049,7 @@ event must be sent for the client to correctly repaint them.  Of
 course, if you implement backing store, you could do this without resorting
 to exposure events.</para>
 <para>
-An example implementation is fbCopyArea() in Xserver/fb/fbcopy.c.</para>
+An example implementation is fbCopyArea() in Xserver/src/fb/drawing/fbcopy.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4069,7 +4069,7 @@ foreground and background colors to it.  All other conditions of
 CopyArea apply to CopyPlane too.</para>
 <para>
 An example implementation is fbCopyPlane() in
-Xserver/fb/fbcopy.c.</para>
+Xserver/src/fb/drawing/fbcopy.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4087,8 +4087,8 @@ mode is one of the defined constants Origin (absolute coordinates) or Previous
 (each coordinate is relative to the last).
 Note that this does not use the background color or any tiles or stipples.</para>
 <para>
-Example implementations are fbPolyPoint() in Xserver/fb/fbpoint.c and
-miPolyPoint in Xserver/mi/mipolypnt.c.</para>
+Example implementations are fbPolyPoint() in Xserver/src/fb/drawing/fbpoint.c and
+miPolyPoint in Xserver/src/mi/drawing/mipolypnt.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4108,7 +4108,7 @@ mode is one of the defined constants Previous or Origin, depending upon
 whether the points are each relative to the last or are absolute.</para>
 <para>
 Example implementations are miWideLine() and miWideDash() in
-mi/miwideline.c and miZeroLine() in mi/mizerline.c.</para>
+src/mi/drawing/miwideline.c and miZeroLine() in src/mi/drawing/mizerline.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4136,7 +4136,7 @@ An example implementation is miPolySegment() in mipolyseg.c.</para>
 </programlisting></blockquote>
 PolyRectangle draws outlines of rectangles for each rectangle in the array.</para>
 <para>
-An example implementation is miPolyRectangle() in Xserver/mi/mipolyrect.c.</para>
+An example implementation is miPolyRectangle() in Xserver/src/mi/drawing/mipolyrect.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4151,7 +4151,7 @@ PolyArc draws connected conic arcs according to the descriptions in the array.
 See the protocol specification for more details.</para>
 <para>
 Example implementations are miZeroPolyArc in Xserver/mi/mizerarc. and
-miPolyArc() in Xserver/mi/miarc.c.</para>
+miPolyArc() in Xserver/src/mi/drawing/miarc.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4175,7 +4175,7 @@ You can choose appropriate algorithms or hardware based upon mode.
 mode is one of the defined constants Previous or Origin, depending upon
 whether the points are each relative to the last or are absolute.</para>
 <para>
-An example implementation is miFillPolygon() in Xserver/mi/mipoly.c.</para>
+An example implementation is miFillPolygon() in Xserver/src/mi/drawing/mipoly.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4188,7 +4188,7 @@ An example implementation is miFillPolygon() in Xserver/mi/mipoly.c.</para>
 </programlisting></blockquote>
 PolyFillRect fills multiple rectangles.</para>
 <para>
-Example implementations are fbPolyFillRect() in Xserver/fb/fbfillrect.c and
+Example implementations are fbPolyFillRect() in Xserver/src/fb/drawing/fbfillrect.c and
 miPolyFillRect() in Xserver/mi/mifillrct.c.</para>
 <para>
 <blockquote><programlisting>
@@ -4204,7 +4204,7 @@ PolyFillArc fills a shape for each arc in the
 list that is bounded by the arc and one or two
 line segments with the current fill style.</para>
 <para>
-An example implementation is miPolyFillArc() in Xserver/mi/mifillarc.c.</para>
+An example implementation is miPolyFillArc() in Xserver/src/mi/drawing/mifillarc.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4225,7 +4225,7 @@ Either the drawable and the pixmap image have the same depth, or the
 source pixmap image must be a Bitmap.  If a Bitmap, the foreground and
 background colors will be applied to the destination.</para>
 <para>
-An example implementation is fbPutImage() in Xserver/fb/fbimage.c.</para>
+An example implementation is fbPutImage() in Xserver/src/fb/drawing/fbimage.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4266,7 +4266,7 @@ ImageText8 draws text.  The text is drawn in the foreground color; the
 background color fills the remainder of the character rectangles.  The
 coordinates specify the baseline and start of the text.</para>
 <para>
-An example implementation is miImageText8() in Xserver/mi/mipolytext.c.</para>
+An example implementation is miImageText8() in Xserver/src/mi/drawing/mipolytext.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4283,7 +4283,7 @@ the current fill style for special effects such as
 shaded text.
 See the X protocol specification for more details.</para>
 <para>
-An example implementation is miPolyText8() in Xserver/mi/mipolytext.c.</para>
+An example implementation is miPolyText8() in Xserver/src/mi/drawing/mipolytext.c.</para>
 <para>
 <blockquote><programlisting>
 
@@ -4320,7 +4320,7 @@ of CharInfo structs.  Each font has row and column minimum and maximum
 values; the CharInfo structures form a two-dimensional matrix.</para>
 <para>
 Example implementations are miPolyText16() and
-miImageText16() in Xserver/mi/mipolytext.c.</para>
+miImageText16() in Xserver/src/mi/drawing/mipolytext.c.</para>
 <para>
 See the X protocol specification for more details on these graphic operations.</para>
 <para>
@@ -4579,7 +4579,7 @@ for WYSIWYG word processing and similar systems.</para>
 Both of these routines must clip themselves to the overall clipping region.</para>
 <para>
 Example implementations in mi are miPolyGlyphBlt() and
-miImageGlyphBlt() in Xserver/mi/miglblt.c.</para>
+miImageGlyphBlt() in Xserver/src/mi/drawing/miglblt.c.</para>
 </section>
 <section>
 <title>PushPixels routine</title>
@@ -4624,7 +4624,7 @@ is a 0 bit in the bitmap, the destination is left the way it is.</para>
 <para>
 This routine must clip to the overall clipping region.</para>
 <para>
-An Example implementation is miPushPixels() in Xserver/mi/mipushpxl.c.</para>
+An Example implementation is miPushPixels() in Xserver/src/mi/drawing/mipushpxl.c.</para>
 </section>
 </section>
 </section>
@@ -4685,7 +4685,7 @@ Any structure which contains a <structfield>devPrivates</structfield> field of
 type <type>PrivateRec</type> supports this mechanism.  Some structures allow
 allocating space for private data after some objects have been created, others
 require all space allocations be registered before any objects of that type
-are created.  <filename class="headerfile">Xserver/include/privates.h</filename>
+are created.  <filename class="headerfile">Xserver/src/include/privates.h</filename>
 lists which of these cases applies to each structure containing
 <structfield>devPrivates</structfield>.</para>
 
@@ -4774,7 +4774,7 @@ will return the address of the pointer.</para>
 When implementing new server resource objects that support devPrivates, there
 are four steps to perform:
 Add a type value to the <type>DevPrivateType</type> enum in
-<filename class="headerfile">Xserver/include/privates.h</filename>,
+<filename class="headerfile">Xserver/src/include/privates.h</filename>,
 declare a field of type <type>PrivateRec *</type> in your structure;
 initialize this field to <literal>NULL</literal> when creating any objects; and
 when freeing any objects call the <function>dixFreePrivates</function> or
@@ -4882,7 +4882,7 @@ mi and fb implementations.</para>
 <para>
 <itemizedlist>
 <listitem><para>dix        portable to all systems; do not attempt to rewrite (Xserver/dix)</para></listitem>
-<listitem><para>os        routine provided in Xserver/os or Xserver/include/os.h</para></listitem>
+<listitem><para>os        routine provided in Xserver/os or Xserver/src/include/os.h</para></listitem>
 <listitem><para>ddx        frame buffer dependent (examples in Xserver/fb)</para></listitem>
 <listitem><para>mi        routine provided in Xserver/mi</para></listitem>
 <listitem><para>hd        hardware dependent (examples in many Xserver/hw directories)</para></listitem>

@@ -1177,7 +1177,7 @@ module.  These routines are
 shared between the X server and the Font server, so instead of this document
 specifying what you must implement, simply refer to the font
 library interface specification for the details.  All of the interface code to the Font
-library is contained in dix/dixfonts.c
+library is contained in src/dix/resources/dixfonts.c
 </para>
 </section>
 <section>
@@ -2646,7 +2646,7 @@ If any client has requested ColormapNotify events, the DDX layer must notify the
 be used to find such windows.  The DIX routines TellNoMap(),
 TellNewMap()  and TellGainedMap() are provided to be used as
 the procedure parameter to WalkTree.  These procedures are in
-Xserver/dix/colormap.c.)</para>
+Xserver/src/dix/resources/colormap.c.)</para>
 <para>
 <blockquote><programlisting>
 

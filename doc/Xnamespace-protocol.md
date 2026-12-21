@@ -5,7 +5,7 @@ This document specifies an X11 protocol extension for the Xnamespace
 feature. Its purpose is to let an authorized management client
 **dynamically manage namespaces at runtime** — the settings that today can
 only be provisioned statically from the `namespace.conf` file at server
-startup (see `doc/Xnamespace.md` and `Xext/namespace/config.c`).
+startup (see `doc/Xnamespace.md` and `src/Xext/namespace/config.c`).
 
 The expected user is a container/session manager: it creates a namespace
 when a container starts and deletes it when the container finishes. Traffic
@@ -14,7 +14,7 @@ rather than optimised for throughput — many X11 packets are needlessly
 complex and this extension deliberately avoids that.
 
 The wire protocol mirrors the existing in-memory model (`struct Xnamespace`
-in `Xext/namespace/namespace.h`) so the extension stays a thin, auditable
+in `src/Xext/namespace/namespace.h`) so the extension stays a thin, auditable
 layer over data the server already maintains.
 
 Status: DESIGN DRAFT. Opcodes, encodings and the capability bit layout are
@@ -378,8 +378,8 @@ The extension defines no new error codes; it reuses core errors:
 -----------------------------------------
 
 Registered like any other extension (`AddExtension`, cf.
-`Xext/dpms/dpms.c:515`) from `NamespaceExtensionInit()` in
-`Xext/namespace/namespace.c`, after `XnsLoadConfig()` succeeds — no point
+`src/Xext/dpms/dpms.c:515`) from `NamespaceExtensionInit()` in
+`src/Xext/namespace/namespace.c`, after `XnsLoadConfig()` succeeds — no point
 exposing management when namespaces are disabled.
 
  | Protocol concept       | Existing code                                   |

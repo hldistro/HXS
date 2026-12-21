@@ -21,7 +21,7 @@ on:
 jobs:
     xserver-build-qemu-user:
         # Native (non-cross) build of the foreign CPU architectures referenced
-        # in include/compiler.h (__alpha__, __sparc__, __arm32__, __mips__,
+        # in src/include/compiler.h (__alpha__, __sparc__, __arm32__, __mips__,
         # __powerpc__). Runs the real target-arch gcc under QEMU user-mode
         # emulation (qemu-user-static + binfmt_misc + debootstrap), so the
         # arch-specific inline-asm branches are genuinely compiled — the

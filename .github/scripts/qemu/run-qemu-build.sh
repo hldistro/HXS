@@ -8,7 +8,7 @@
 # Instead of a cross toolchain, we debootstrap a Debian rootfs for the target
 # architecture and run the build *inside* it with qemu-user-static + binfmt_misc.
 # The compiler is the real target-arch gcc, so arch-specific inline asm (e.g.
-# include/compiler.h, include/xlibre_membarrier.h) is genuinely assembled —
+# src/include/compiler.h, src/include/xlibre_membarrier.h) is genuinely assembled —
 # which the x86_64-host lanes never exercise. This is what the
 # __asm__ "missing trailing ;" bugs in PR #3484 / #3485 needed.
 #

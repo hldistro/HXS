@@ -1,8 +1,8 @@
 srcs_xkb = [
-    'ddxBeep.c',
-    'ddxCtrls.c',
-    'ddxLEDs.c',
-    'ddxLoad.c',
+    'ddx/ddxBeep.c',
+    'ddx/ddxCtrls.c',
+    'ddx/ddxLEDs.c',
+    'ddx/ddxLoad.c',
     'maprules.c',
     'xkmread.c',
     'xkbtext.c',
@@ -29,9 +29,9 @@ libxserver_xkeyboard = static_library('xserver_xkeyboard',
 )
 
 srcs_xkb_stubs = [
-    'ddxKillSrv.c',
-    'ddxPrivate.c',
-    'ddxVT.c',
+    'ddx/ddxKillSrv.c',
+    'ddx/ddxPrivate.c',
+    'ddx/ddxVT.c',
 ]
 
 libxserver_xkeyboard_stubs = static_library('xserver_xkeyboard_stubs',

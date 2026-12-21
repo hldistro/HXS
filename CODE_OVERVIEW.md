@@ -39,23 +39,23 @@ layer builds on those below.
        +==========================================================+
        |                DDX (Hardware and Servers)                |
        +==========================================================+
-       | Xorg (hw/xfree86/: modes, drivers, int10)                |
+       | Xorg (src/hw/xfree86/: modes, drivers, int10)                |
        +----------------------------+-----------------------------+
-       | Xnest (hw/xnest/: nested)    | Xvfb (hw/vfb/: virtual)   |
+       | Xnest (src/hw/xnest/: nested)    | Xvfb (src/hw/vfb/: virtual)   |
        +------------------------------+---------------------------+
-       | Xquartz (hw/xquartz/: macOS) | XWin (hw/xwin/: Windows)  |
+       | Xquartz (src/hw/xquartz/: macOS) | XWin (src/hw/xwin/: Windows)  |
        +----------------------------------------------------------+
                                     |
                                     |
    +=================================================================+
    |                    Extensions & Acceleration                    |
    +=================================================================+
-   | Others: XFixes, Record, DBE, Sync (miext/sync), DRI3, etc.      |
-   |         Xnamespace (Xext/namespace/: isolation)                 |
+   | Others: XFixes, Record, DBE, Sync (src/miext/sync), DRI3, etc.      |
+   |         Xnamespace (src/Xext/namespace/: isolation)                 |
    +-----------------------+------------------+----------------------+
    | XInput (Xi/: devices) | XKB (xkb/: keys) | GLX (glx/: OpenGL)   |
    +-----------------------+----------------+-+----------------------+
-   | Glamor (glamor/: OpenGL 2D accel.)     | EXA (exa/: 2D accel.)  |
+   | Glamor (src/glamor/: OpenGL 2D accel.)     | EXA (src/exa/: 2D accel.)  |
    +--------------+------------+------------+------------------------+
    | Composite    | Damage     | Present    | RandR    | Xinerama    |
    | (effects)    | (tracking) | (vsync)    | (resize) | (monitors)  |
@@ -68,17 +68,17 @@ layer builds on those below.
    +=================================================================+
    |                        DIX (Core Layers)                        |
    +=================================================================+
-   | DIX (dix/: dispatch, events, windows, resources)                |
+   | DIX (src/dix/: dispatch, events, windows, resources)                |
    | --> Central hub for requests; extensions register here.         |
    +-----------------------------------------------------------------+
-   | MI (mi/: generic draw, GC, sprites)   | FB (fb/: framebuffer)   |
+   | MI (src/mi/: generic draw, GC, sprites)   | FB (src/fb/: framebuffer)   |
    +---------------------------------------+-------------------------+
                                     |
                                     |
        +==========================================================+
        |                    OS Abstraction Layer                  |
        +==========================================================+
-       | OS (os/: sockets, I/O, auth, etc.)                       |
+       | OS (src/os/: sockets, I/O, auth, etc.)                       |
        | --> Provides poll, log, connection, etc. for all above.  |
        +----------------------------------------------------------+
 
@@ -104,23 +104,23 @@ explanation.
 
 ### Core
 
-- **config/**: Server configuration handling  
+- **src/config/**: Server configuration handling
     Manages server configuration parsing and hotplugging, including input
     devices, monitors, and modules via files like `config.c` and `udev.c`. It
     interconnects with the input extensions (e.g., Xi/ for device detection)
-    and OS layer (os/ for platform-specific I/O), relying on optional
+    and OS layer (src/os/ for platform-specific I/O), relying on optional
     dependencies like libudev for dynamic device handling on Linux.
 
-- **dix/**: Device Independent X (DIX) - Core server logic  
+- **src/dix/**: Device Independent X (DIX) - Core server logic
     Orchestrates protocol dispatching, event handling, resource management,
     and window operations through files like `dispatch.c` and `main.c`. It
     serves as the central hub, interconnecting with all extensions (which
-    register here via `extension.c`) and the MI layer (mi/ for generic
+    register here via `extension.c`) and the MI layer (src/mi/ for generic
     implementations). Depends on protocols from xorgproto for request routing.
     Key components include: Request handlers, property system, colormap
     management, etc.
 
-- **hw/**: Device Dependant X (DDX) - Hardware-specific code and servers  
+- **src/hw/**: Device Dependant X (DDX) - Hardware-specific code and servers
     Hardware-dependent drivers and server variants, including subdirectories
     like `xfree86/` (the main XLibre DDX), `kdrive/` (includes Xephyr),
     `vfb/`, `xnest/`, `xquartz/` (macOS), and `xwin/` (Windows). These link
@@ -130,28 +130,28 @@ explanation.
     repositories and are loaded as modules. There is an ongoing discussion
     about moving these into the core source tree in the future.
 
-- **include/**: Global headers and configuration  
+- **src/include/**: Global headers and configuration
     Global headers and generated configs (like `dix-config.h`), defining core
     structures (e.g., `dixstruct.h`) and macros (e.g., `misc.h`) used across
     the codebase. This directory interconnects with nearly every component as
     an inclusion base, supporting platform independence by abstracting types
     and configs for DIX, MI, and extensions.
 
-- **fb/**: Framebuffer abstraction  
+- **src/fb/**: Framebuffer abstraction
     A software framebuffer abstraction that implements generic rendering
     primitives (e.g., `fbpict.c` for pictures) as a fallback when hardware
     acceleration is unavailable. It interconnects closely with the MI layer
-    (mi/ for drawing ops) and Render extension (render/ for accelerated
+    (src/mi/ for drawing ops) and Render extension (render/ for accelerated
     paths). Depends on pixman for pixel manipulation.
 
-- **mi/**: Machine Independent (MI) - Generic implementations  
+- **src/mi/**: Machine Independent (MI) - Generic implementations
     The Machine Independent layer offers generic, non-hardware-specific
     implementations for drawing, window management, and graphics contexts
     via files like `miwindow.c` and `migc.c`. It acts as a fallback interconnect
     between DIX (for protocol handling) and FB (for rendering), extended via
-    miext/ for specialized MI features like damage tracking.
+    src/miext/ for specialized MI features like damage tracking.
 
-- **os/**: OS abstraction layer  
+- **src/os/**: OS abstraction layer
     The OS abstraction layer manages platform-agnostic I/O, sockets, signals,
     timers, and authentication (e.g., `connection.c` and `xdmcp.c` if enabled).
     It interconnects as the foundational bridge for all upper layers, supporting
@@ -160,14 +160,14 @@ explanation.
 
 ### Rendering Acceleration
 
-- **exa/**: EXA acceleration  
+- **src/exa/**: EXA acceleration
     EXA provides an older framework for 2D hardware acceleration, handling
     operations like rendering and glyphs through e.g., `exa_render.c`. It
     provides a fallback to Glamor. It interconnects with the Render extension
     for primitives. Primarily used in XLibre or Xephyr builds. Depends on
     pixman.
 
-- **glamor/**: Glamor acceleration  
+- **src/glamor/**: Glamor acceleration
     Enables OpenGL-based 2D acceleration as a modern replacement for EXA, with
     core logic in `glamor_render.c` for efficient drawing and XV support. It
     interconnects with the Render extension for primitives and GLX for OpenGL.
@@ -175,14 +175,14 @@ explanation.
 
 ### Extensions
 
-- **Xext/composite/**: Composite extension  
+- **src/Xext/composite/**: Composite extension
     Supports window redirection and compositing effects (e.g., transparency)
     via files like `compwindow.c`. It interconnects with Render (for drawing)
     and Damage (for efficiency).
 
 - **damageext/**: Damage extension  
     Tracks damaged screen regions for optimized redraws, implemented in
-    `damageext.c`. It interconnects with miext/damage/ for MI-level tracking
+    `damageext.c`. It interconnects with src/miext/damage/ for MI-level tracking
     and Composite for effects. Depends on damageproto.
 
 - **dbe/**: Double Buffer Extension (DBE)  
@@ -193,20 +193,20 @@ explanation.
 
 - **dri3/**: Direct Rendering Infrastructure 3 (DRI3) extension  
     Facilitates modern buffer sharing for direct rendering, handled in e.g.,
-    `dri3_request.c`. It interconnects with GLX for OpenGL and hw/xfree86/dri/
+    `dri3_request.c`. It interconnects with GLX for OpenGL and src/hw/xfree86/dri/
     for hardware. Depends on libdrm and xshmfence.
 
 - **glx/**: OpenGL Extension to X (GLX)  
     Extends X for OpenGL applications, dispatching commands via `glxcmds.c`.
     It interconnects with Glamor/DRI for acceleration and Render for 2D ops.
 
-- **miext/**: MI Extensions  
+- **src/miext/**: MI Extensions
     Contains Machine Independent extensions for specialized features like:
      - `damage` (MI damage tracking)
      - `rootless` (rootless windowing for Xquartz)
      - `shadow` (shadow framebuffer)
      - `sync` (fence synchronization)
-    Interconnects as helpers for core MI (mi/) and extensions like Damage or
+    Interconnects as helpers for core MI (src/mi/) and extensions like Damage or
     Rootless (for Xquartz)
 
 - **present/**: Present extension  
@@ -223,7 +223,7 @@ explanation.
 - **randr/**: Resize and Rotate (RandR) extension  
     RandR handles dynamic screen resizing, rotation, and multi-monitor configs
     via files like `rrtransform.c` and `rrcrtc.c`. It interconnects with
-    hw/xfree86/modes/ for hardware modesetting and Render for drawing. Depends
+    src/hw/xfree86/modes/ for hardware modesetting and Render for drawing. Depends
     on randrproto.
 
 - **record/**: Record extension  
@@ -236,10 +236,10 @@ explanation.
     Composite/Damage for effects, Glamor/EXA for acceleration, and FB for
     fallback. Depends on pixman.
 
-- **Xext/**: Core X extensions  
+- **src/Xext/**: Core X extensions
     Bundles core extensions like SHM (`shm.c`), Sync (`sync.c`), BigRequests
     (`bigreq.c`), VidMode (`vidmode.c`), Xinerama (`panoramiX.c`), and others.
-    It interconnects broadly with DIX for base protocol enhancements and miext/
+    It interconnects broadly with DIX for base protocol enhancements and src/miext/
     for MI support. In XLibre, namespace/ adds client isolation/containers.
 
 - **xfixes/**: X Fixes extension  
@@ -249,12 +249,12 @@ explanation.
 
 - **Xi/**: X Input extension  
     Manages advanced input devices, touch, and gestures, e.g. through
-    `xiquerydevice.c`. It interconnects with config/ for hotplugging and
+    `xiquerydevice.c`. It interconnects with src/config/ for hotplugging and
     XKB for keyboard integration.
 
 - **xkb/**: X Keyboard (XKB) extension  
     Oversees keyboard layouts, mappings, and actions, e.g. in `xkbActions.c`
-    and `xkbEvents.c`. It interconnects with Xi/ for input devices and config/
+    and `xkbEvents.c`. It interconnects with Xi/ for input devices and src/config/
     for rules loading. Depends on kbproto.
 
 ### Documentation and Tests
@@ -268,15 +268,15 @@ explanation.
 - **meson.build** and **meson_options.txt** provide build process and
   configuration.
 
-- **include/dix-config.h** is generated as part of the build process.
+- **src/include/dix-config.h** is generated as part of the build process.
 
 ## Key Information for Working on the Code
 
-- **Entry Point**: Server starts in `dix/main.c` (Dispatch loop).
-  Extensions load via `dix/extension.c`.
+- **Entry Point**: Server starts in `src/dix/main.c` (Dispatch loop).
+  Extensions load via `src/dix/extension.c`.
 
-- **Important Headers**: `include/dix-config.h` (config macros),
-  `dix/dispatch.h` (request handlers), `os/osdep.h` (OS funcs).
+- **Important Headers**: `src/include/dix-config.h` (config macros),
+  `src/dix/dispatch.h` (request handlers), `src/os/osdep.h` (OS funcs).
 
 - **X11 Protocol**: Read the `xorgproto` docs. Core is in DIX,
   extensions add opcodes.

@@ -41,7 +41,7 @@
 #define strndup my_strndup
 char *strndup(const char *str, size_t n);
 
-#include "../src/os/strndup.c"
+#include "../src/os/compat/strndup.c"
 
 static void
 strndup_checks(void)

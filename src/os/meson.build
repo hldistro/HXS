@@ -36,19 +36,19 @@ conf_data.set('HAVE_STRLCPY', have_strlcpy ? '1' : false)
 # Wrapper code for missing C library functions. Note that conf_data contains either '1' or false.
 srcs_libc = []
 if conf_data.get('HAVE_REALLOCARRAY').to_int() == 0
-    srcs_libc += 'reallocarray.c'
+    srcs_libc += 'compat/reallocarray.c'
 endif
 if not have_strlcat
-    srcs_libc += 'strlcat.c'
+    srcs_libc += 'compat/strlcat.c'
 endif
 if not have_strlcpy
-    srcs_libc += 'strlcpy.c'
+    srcs_libc += 'compat/strlcpy.c'
 endif
 if conf_data.get('HAVE_STRNDUP').to_int() == 0
-    srcs_libc += 'strndup.c'
+    srcs_libc += 'compat/strndup.c'
 endif
 if conf_data.get('HAVE_TIMINGSAFE_MEMCMP').to_int() == 0
-    srcs_libc += 'timingsafe_memcmp.c'
+    srcs_libc += 'compat/timingsafe_memcmp.c'
 endif
 if conf_data.get('HAVE_POLL').to_int() == 0
     srcs_os += 'xserver_poll.c'
